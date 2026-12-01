@@ -666,48 +666,20 @@ public sealed class FlowClient : IAsyncDisposable
     }
 
     private static string CombineCommittedAndTail(string committed, string tail)
-    {
-        if (string.IsNullOrWhiteSpace(committed)) return tail.Trim();
-        if (string.IsNullOrWhiteSpace(tail)) return committed.Trim();
-        return MergeTranscriptChunks(committed, tail);
-    }
+        => NativeTextRules.Invoke<string>(new
+        {
+            Operation = "combine_committed_and_tail",
+            Committed = committed,
+            Tail = tail
+        });
 
     private static string MergeTranscriptChunks(string existing, string incoming)
-    {
-        var currentWords = existing.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        var newWords = incoming.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (currentWords.Length == 0) return string.Join(" ", newWords);
-        if (newWords.Length == 0) return existing;
-
-        var maxOverlap = Math.Min(24, Math.Min(currentWords.Length, newWords.Length));
-        var overlap = 0;
-        for (var count = maxOverlap; count >= 1; count--)
+        => NativeTextRules.Invoke<string>(new
         {
-            var matches = 0;
-            var comparable = 0;
-            for (var index = 0; index < count; index++)
-            {
-                var left = NormalizeTranscriptWord(currentWords[currentWords.Length - count + index]);
-                var right = NormalizeTranscriptWord(newWords[index]);
-                if (left.Length == 0 || right.Length == 0) continue;
-                comparable++;
-                if (left == right) matches++;
-            }
-            var required = count == 1 ? 1 : Math.Max(2, (int)Math.Ceiling(count * 0.7));
-            if (comparable > 0 && matches >= required && (count > 1 || NormalizeTranscriptWord(newWords[0]).Length >= 5))
-            {
-                overlap = count;
-                break;
-            }
-        }
-
-        var remainder = newWords.Skip(overlap);
-        var suffix = string.Join(" ", remainder);
-        return string.IsNullOrWhiteSpace(suffix) ? existing : $"{existing.TrimEnd()} {suffix}";
-    }
-
-    private static string NormalizeTranscriptWord(string word) =>
-        new(word.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+            Operation = "merge_transcript_chunks",
+            Existing = existing,
+            Incoming = incoming
+        });
 
     private async Task CleanupCancelledCaptureAsync(bool localTranscription)
     {

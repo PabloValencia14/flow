@@ -2,6 +2,13 @@
 
 use std::slice;
 
+pub mod dictation_text;
+pub mod meeting_export;
+pub mod profile;
+mod sound;
+mod text_ffi;
+pub mod transcript;
+
 const TICKS_PER_MILLISECOND: f64 = 10_000.0;
 const WINDOW_MILLISECONDS: f64 = 20.0;
 const WINDOW_PADDING_MILLISECONDS: f64 = 250.0;

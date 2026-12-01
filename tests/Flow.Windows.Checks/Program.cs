@@ -168,6 +168,25 @@ try
         "El filtro ASR conserva 'Gracias.' si se pronunció con claridad");
     Check(DictationTextProcessor.CleanAsrSegmentText("Hola equipo. Gracias por ver el video.") == "Hola equipo.",
         "El filtro ASR limpia alucinaciones pegadas al final de una frase válida");
+    Check(DictationTextProcessor.PrepareForCorrection(" Eh… hola HOLA, \r\n mundo ") == "hola,\nmundo" &&
+          DictationTextProcessor.CleanFinal("Respuesta: Hola ,  mundo...") == "Hola, mundo",
+        "Rust limpia muletillas y repeticiones sin perder saltos de línea ni puntuación final");
+    Check(DictationTextProcessor.TryAcceptModelCorrection("Hola al equipo.", "Hola al equipo.\nNota: corregí el texto.") is null &&
+          DictationTextProcessor.TryAcceptModelCorrection("Aquí tienes el texto.", "Aquí tienes el texto.") == "Aquí tienes el texto.",
+        "Rust devuelve ausencia para una respuesta de asistente y conserva una frase dictada válida");
+    SnippetItem[] snippetRules =
+    [
+        new("short", "equipo", "Equipo $0", null, DateTimeOffset.UnixEpoch),
+        new("long", "buenas tardes", "equipo", null, DateTimeOffset.UnixEpoch)
+    ];
+    Check(DictationTextProcessor.ExpandSnippets("Buenas tardes y equipo", snippetRules) == "Equipo $0 y Equipo $0",
+        "Las plantillas conservan prioridad por longitud y sustituciones literales");
+    Check(TargetApplicationDetector.Detect("Vivaldi", "WhatsApp Web") == "WhatsApp" &&
+          TargetApplicationDetector.Detect("Vivaldi", "Pestaña nueva") == "Vivaldi" &&
+          DictationCorrectionContext.GetApplicationCategory("Visual Studio Code") == DictationStyleCatalog.CodeCategory,
+        "Rust conserva la prioridad de las aplicaciones web y los perfiles por destino");
+    Check(MeetingExportFormatter.SafeName(" Reunión: 20/06? ") == "Reunión_ 20_06_",
+        "Los nombres de exportación mantienen las reglas de Windows");
 
     Check(!ThemeManager.ResolveIsLight(AppTheme.System, windowsInDarkMode: true) &&
           ThemeManager.ResolveIsLight(AppTheme.System, windowsInDarkMode: false) &&
