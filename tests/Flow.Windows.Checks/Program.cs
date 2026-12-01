@@ -127,6 +127,11 @@ try
 
     var pureSilenceWav = BuildTestWave(2_000, (_, _) => 0);
     Check(!AudioCapture.HasSpeechEnergy(pureSilenceWav), "La puerta de energía rechaza el silencio puro");
+    Check(AudioCapture.TryHasSpeechEnergyInRange(pureSilenceWav, TimeSpan.Zero, TimeSpan.FromSeconds(1), out var silentSpeech) &&
+          !silentSpeech &&
+          !AudioCapture.TryHasSpeechEnergyInRange([], TimeSpan.Zero, TimeSpan.FromSeconds(1), out var invalidSpeech) &&
+          !invalidSpeech,
+        "El puente Rust distingue un WAV silencioso de un búfer inválido");
 
     var singleClickWav = BuildTestWave(2_000, (idx, ms) => ms is >= 500 and < 520 ? (short)(Math.Sin(idx * 0.25) * 4_500) : (short)0);
     Check(!AudioCapture.HasSpeechEnergy(singleClickWav), "La puerta de energía rechaza un clic aislado menor de 80 ms");

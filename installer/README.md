@@ -1,14 +1,16 @@
 # Instalador reproducible de Flow para Windows
 
 Este paquete instala Flow.Windows como aplicación `win-x64` autocontenida. El
-ordenador de destino no necesita tener instalado .NET ni el SDK.
+ordenador de destino no necesita tener instalado .NET SDK ni Rust.
 
 ## Generar el paquete
 
-Desde la raíz del repositorio:
+La compilación requiere .NET SDK 9, Cargo, el destino Rust
+`x86_64-pc-windows-msvc` y las herramientas C++ y el SDK de Windows de Visual
+Studio. Desde la raíz del repositorio:
 
 ```powershell
-.\flow\installer\Build-FlowInstaller.ps1 -Clean
+.\installer\Build-FlowInstaller.ps1 -Clean
 ```
 
 El script genera:
@@ -20,6 +22,8 @@ El script genera:
 Al clonar el repositorio también se puede ejecutar directamente
 `flow\installer\install-flow.bat`: el instalador usa el ZIP incluido en
 `flow\installer\release` y no necesita regenerar el payload.
+Para instalar los cambios de una rama de desarrollo, regenera primero el ZIP
+con el código de esa rama.
 
 ## Instalar en otro Windows
 

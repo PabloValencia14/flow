@@ -76,9 +76,12 @@ Tailscale no es un requisito ni se activa durante la instalación. Puede utiliza
 
 ### Windows
 
-Se necesita el SDK de .NET 9:
+Para compilar el cliente se necesita el SDK de .NET 9, Rust con Cargo
+(1.85 o posterior), el destino `x86_64-pc-windows-msvc` y las herramientas
+de compilación de C++ de Visual Studio con el SDK de Windows.
 
 ```powershell
+rustup target add x86_64-pc-windows-msvc
 dotnet restore .\Flow.Windows\Flow.Windows.csproj
 dotnet run --project .\Flow.Windows\Flow.Windows.csproj
 ```
@@ -89,7 +92,10 @@ Para regenerar el instalador autocontenido:
 .\installer\Build-FlowInstaller.ps1 -Clean
 ```
 
-El resultado se genera en `installer/release`. El ZIP incluido en el repositorio permite instalar Flow en otro equipo sin disponer del SDK.
+El resultado se genera en `installer/release`. El ZIP generado incluye
+`flow_core.dll` y permite instalar Flow en equipos sin .NET SDK ni Rust.
+Consulta el [plan de migración a Rust](docs/migracion-rust-windows.md) para
+ver qué parte del cliente usa el núcleo nuevo.
 
 ### Android
 
@@ -99,6 +105,7 @@ Abre `Flow.Android` en Android Studio con un SDK Android configurado. Antes de u
 
 ```text
 Flow.Windows/    Cliente WPF para Windows
+Flow.Core/       Núcleo Rust para el cliente Windows
 Flow.Android/    Aplicación Android y servicios de captura
 FlowHub/         Servidor opcional de sincronización
 installer/       Instalador autocontenido y paquete distribuible
