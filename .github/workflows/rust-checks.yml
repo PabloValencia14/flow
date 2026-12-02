@@ -1,0 +1,26 @@
+name: Rust checks
+
+on:
+  push:
+    branches: [migration/rust, main]
+    paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', '.github/workflows/rust-checks.yml']
+  pull_request:
+    paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', '.github/workflows/rust-checks.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal
+      - name: Compile and run tests
+        run: cargo +stable test --workspace --all-targets

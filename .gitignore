@@ -29,3 +29,6 @@ installer/release/*
 *.suo
 *.tmp
 *.log
+
+# Rust build artifacts
+/target/
