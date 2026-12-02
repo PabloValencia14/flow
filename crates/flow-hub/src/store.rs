@@ -129,27 +129,33 @@ impl Store {
         let rows=s.query_map([],meeting_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
-    pub fn save_audio(&self, mid: &str, filename: &str, expected: &str, data: &[u8]) -> Result<Option<AudioAssetView>> {
+    pub fn audio_root(&self)->PathBuf{self.database.parent().unwrap_or(Path::new(".")).join("audio-assets")}
+    #[cfg(test)]
+    pub fn save_audio(&self,mid:&str,filename:&str,expected:&str,data:&[u8])->Result<Option<AudioAssetView>>{
+        use std::io::Write;
         let hash=format!("{:x}",Sha256::digest(data));
-        if !expected.trim().is_empty() && !hash.eq_ignore_ascii_case(expected.trim()) {bail!("sha256 mismatch")}
+        if !expected.trim().is_empty()&&!hash.eq_ignore_ascii_case(expected.trim()){bail!("sha256 mismatch")}
+        fs::create_dir_all(self.audio_root())?;
+        let mut tmp=tempfile::NamedTempFile::new_in(self.audio_root())?;
+        tmp.write_all(data)?;tmp.as_file().sync_all()?;
+        self.publish_audio(mid,filename,hash,data.len() as u64,tmp)
+    }
+    pub fn publish_audio(&self,mid:&str,filename:&str,hash:String,length:u64,temp:tempfile::NamedTempFile)->Result<Option<AudioAssetView>>{
         let mut c=self.open()?;
         let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !tx.query_row("SELECT 1 FROM meetings WHERE meeting_id=?1",[mid],|r|r.get::<_,i64>(0)).optional()?.is_some() {return Ok(None)}
-        let root=self.database.parent().unwrap_or(Path::new(".")).join("audio-assets");
-        fs::create_dir_all(&root)?;
-        let ext=Path::new(filename).extension().and_then(|x|x.to_str()).filter(|x|!x.is_empty() && x.len()<=7 && x.chars().all(|c|c.is_ascii_alphanumeric())).unwrap_or("audio").to_ascii_lowercase();
-        // Content-addressed names prevent collisions and preserve the old file on transaction failure.
-        let path=root.join(format!("{}-{}.{}",format!("{:x}",Sha256::digest(mid.as_bytes())),hash,ext));
-        if !path.exists() {
-            let tmp=root.join(format!("{}.partial",id()));
-            if let Err(e)=fs::write(&tmp,data).and_then(|_|fs::rename(&tmp,&path)) {let _=fs::remove_file(&tmp);return Err(e.into())}
-        }
+        if tx.query_row("SELECT 1 FROM meetings WHERE meeting_id=?1",[mid],|r|r.get::<_,i64>(0)).optional()?.is_none(){return Ok(None)}
+        let ext=Path::new(filename).extension().and_then(|x|x.to_str()).filter(|x|!x.is_empty()&&x.len()<=7&&x.chars().all(|c|c.is_ascii_alphanumeric())).unwrap_or("audio").to_ascii_lowercase();
+        let path=self.audio_root().join(format!("{}-{}.{}",format!("{:x}",Sha256::digest(mid.as_bytes())),hash,ext));
+        let created=if path.exists(){false}else{temp.persist_noclobber(&path).map_err(|e|e.error)?;true};
         let path_text=path.to_string_lossy().into_owned();
         let name=path.file_name().unwrap().to_string_lossy();
-        tx.execute("INSERT INTO audio_assets(asset_id,meeting_id,path,sha256) VALUES (?1,?1,?2,?3) ON CONFLICT(asset_id) DO UPDATE SET path=excluded.path,sha256=excluded.sha256",params![mid,path_text,hash])?;
-        tx.execute("UPDATE meetings SET audio_asset_id=?1,audio_file_name=?2,audio_sha256=?3 WHERE meeting_id=?1",params![mid,name,hash])?;
-        tx.commit()?;
-        Ok(Some(AudioAssetView {asset_id:mid.into(),path:path_text,content_type:"application/octet-stream".into(),sha256:hash,length:data.len() as i64}))
+        let result=(||->Result<()>{
+            tx.execute("INSERT INTO audio_assets(asset_id,meeting_id,path,sha256) VALUES (?1,?1,?2,?3) ON CONFLICT(asset_id) DO UPDATE SET path=excluded.path,sha256=excluded.sha256",params![mid,path_text,hash])?;
+            tx.execute("UPDATE meetings SET audio_asset_id=?1,audio_file_name=?2,audio_sha256=?3 WHERE meeting_id=?1",params![mid,name,hash])?;
+            tx.commit()?;Ok(())
+        })();
+        if let Err(e)=result{if created{let _=fs::remove_file(&path);}return Err(e)}
+        Ok(Some(AudioAssetView{asset_id:mid.into(),path:path_text,content_type:"application/octet-stream".into(),sha256:hash,length:length as i64}))
     }
     pub fn audio_path(&self,mid:&str)->Result<Option<PathBuf>> {
         let p:Option<String>=self.open()?.query_row("SELECT path FROM audio_assets WHERE meeting_id=?1 ORDER BY asset_id LIMIT 1",[mid],|r|r.get(0)).optional()?;

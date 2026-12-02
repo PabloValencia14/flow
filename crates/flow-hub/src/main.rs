@@ -1,5 +1,5 @@
 mod store;
-use axum::{body::Bytes, extract::{DefaultBodyLimit, Path, Query, Request, State, ws::{WebSocketUpgrade,Message}}, http::{StatusCode,header}, middleware::{self,Next}, response::{IntoResponse,Response}, routing::{get,post}, Json,Router};
+use axum::{body::Body, extract::{ Path, Query, Request, State, ws::{WebSocketUpgrade,Message}}, http::{StatusCode,header}, middleware::{self,Next}, response::{IntoResponse,Response}, routing::{get,post}, Json,Router};
 use flow_core::protocol::*;
 use serde::Deserialize;
 use serde_json::{json,Value};
@@ -9,6 +9,8 @@ use tokio::sync::{broadcast,Mutex};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use store::Store;
+use futures_util::StreamExt;
+use tokio::io::AsyncWriteExt;
 
 #[derive(Clone)]
 struct App { store:Arc<Store>, token:Arc<String>, bus:broadcast::Sender<SyncEvent>, writes:Arc<Mutex<()>> }
@@ -59,16 +61,42 @@ async fn create_meeting(State(a):State<App>,Json(req):Json<MeetingRequest>)->Api
     let _guard=a.writes.lock().await;
     let (view,event)=db(&a,move|s|s.create_meeting(req)).await?;
     if let Some(e)=event{let _=a.bus.send(e);}
-    Ok((StatusCode::CREATED,Json(view)))
+    let location=format!("/v1/meetings/{}",view.meeting_id);
+    Ok((StatusCode::CREATED,[(header::LOCATION,location)],Json(view)))
 }
 #[derive(Deserialize)] struct AudioQuery{filename:Option<String>}
-async fn upload(State(a):State<App>,Path(mid):Path<String>,Query(q):Query<AudioQuery>,headers:axum::http::HeaderMap,data:Bytes)->ApiResult<Json<AudioAssetView>>{
-    if mid.trim().is_empty()||data.is_empty(){return Err(bad("meeting_id_and_audio_required"))}
-    let hash=headers.get("X-Flow-SHA256").and_then(|v|v.to_str().ok()).unwrap_or_default().to_owned();
+// Stream into a same-volume temporary file; hash incrementally. Never hold a
+// SQL write lock while the network uploads a meeting. Temporary files are
+// removed automatically on rejection/disconnect, and published only after validation.
+async fn upload(State(a):State<App>,Path(mid):Path<String>,Query(q):Query<AudioQuery>,headers:axum::http::HeaderMap,body:Body)->ApiResult<Json<AudioAssetView>>{
     use sha2::{Digest,Sha256};
-    if !hash.trim().is_empty()&&!format!("{:x}",Sha256::digest(&data)).eq_ignore_ascii_case(hash.trim()){return Err(bad("audio_sha256_mismatch"))}
+    let io_error=||ApiError(StatusCode::INTERNAL_SERVER_ERROR,"audio_write_failed");
+    let max=std::env::var("FLOW_HUB_MAX_AUDIO_BYTES").ok().and_then(|v|v.parse::<u64>().ok()).filter(|v|*v>0).unwrap_or(4*1024*1024*1024);
+    let declared=headers.get(header::CONTENT_LENGTH).and_then(|v|v.to_str().ok()).and_then(|v|v.parse::<u64>().ok());
+    if mid.trim().is_empty()||declared==Some(0){return Err(bad("meeting_id_and_audio_required"))}
+    if declared.is_some_and(|n|n>max){return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"audio_too_large"))}
+    let root=a.store.audio_root();
+    tokio::fs::create_dir_all(&root).await.map_err(|_|io_error())?;
+    let temp=tempfile::Builder::new().prefix("upload-").suffix(".partial").tempfile_in(root).map_err(|_|io_error())?;
+    let mut target=tokio::fs::File::from_std(temp.reopen().map_err(|_|io_error())?);
+    let mut source=body.into_data_stream();
+    let mut digest=Sha256::new();let mut size=0u64;
+    while let Some(chunk)=source.next().await{
+        let chunk=chunk.map_err(|_|bad("audio_read_failed"))?;
+        size=size.checked_add(chunk.len() as u64).ok_or(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"audio_too_large"))?;
+        if size>max||size>i64::MAX as u64{return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"audio_too_large"))}
+        digest.update(&chunk);
+        target.write_all(&chunk).await.map_err(|_|io_error())?;
+    }
+    if size==0||declared.is_some_and(|n|n!=size){return Err(bad("meeting_id_and_audio_required"))}
+    target.flush().await.map_err(|_|io_error())?;
+    target.sync_all().await.map_err(|_|io_error())?;
+    drop(target);
+    let hash=format!("{:x}",digest.finalize());
+    let expected=headers.get("X-Flow-SHA256").and_then(|v|v.to_str().ok()).unwrap_or_default();
+    if !expected.trim().is_empty()&&!hash.eq_ignore_ascii_case(expected.trim()){return Err(bad("audio_sha256_mismatch"))}
     let _guard=a.writes.lock().await;
-    let result=db(&a,move|s|s.save_audio(&mid,q.filename.as_deref().unwrap_or(""),&hash,&data)).await?.ok_or_else(||missing("meeting_not_found"))?;
+    let result=db(&a,move|s|s.publish_audio(&mid,q.filename.as_deref().unwrap_or(""),hash,size,temp)).await?.ok_or_else(||missing("meeting_not_found"))?;
     Ok(Json(result))
 }
 async fn download(State(a):State<App>,Path(mid):Path<String>,req:Request)->ApiResult<Response>{
@@ -105,9 +133,52 @@ async fn main()->anyhow::Result<()>{
     if token.trim().is_empty(){eprintln!("Warning: FlowHub v1 authentication disabled");}
     let (bus,_)=broadcast::channel(2048);
     let state=App{store,token:Arc::new(token),bus,writes:Arc::new(Mutex::new(()))};
-    let app=Router::new().route("/healthz",get(health)).route("/v1/devices",get(devices).post(device)).route("/v1/sync/pull",get(pull)).route("/v1/sync/push",post(push)).route("/v1/meetings",get(meetings).post(create_meeting)).route("/v1/meetings/{mid}/audio",get(download).post(upload).layer(DefaultBodyLimit::max(256*1024*1024))).route("/v1/events/ws",get(websocket)).layer(middleware::from_fn_with_state(state.clone(),auth)).with_state(state);
+    let app=router(state);
     let listener=tokio::net::TcpListener::bind(&address).await?;
     println!("FlowHub Rust listening on {}",listener.local_addr()?);
     axum::serve(listener,app).with_graceful_shutdown(async{let _=tokio::signal::ctrl_c().await;}).await?;
     Ok(())
+}
+
+fn router(state:App)->Router{
+    Router::new().route("/healthz",get(health)).route("/v1/devices",get(devices).post(device)).route("/v1/sync/pull",get(pull)).route("/v1/sync/push",post(push)).route("/v1/meetings",get(meetings).post(create_meeting)).route("/v1/meetings/{mid}/audio",get(download).post(upload)).route("/v1/events/ws",get(websocket)).layer(middleware::from_fn_with_state(state.clone(),auth)).with_state(state)
+}
+
+#[cfg(test)]
+mod http_tests{
+    use super::*;
+    use axum::{body::to_bytes,http::Request as HttpRequest};
+    async fn call(app:&Router,method:&str,path:&str,auth:bool,body:Value)->Response{
+        let mut req=HttpRequest::builder().method(method).uri(path).header("content-type","application/json");
+        if auth{req=req.header("authorization","Bearer test-token")}
+        app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap()
+    }
+    async fn read(r:Response)->Value{serde_json::from_slice(&to_bytes(r.into_body(),1024*1024).await.unwrap()).unwrap()}
+    #[tokio::test]
+    async fn protocol_v1_http_roundtrip(){
+        let dir=tempfile::tempdir().unwrap();
+        let store=Arc::new(Store{database:dir.path().join("flow.db"),knowledge:dir.path().join("knowledge")});
+        store.init().unwrap();
+        let (bus,_)=broadcast::channel(32);
+        let app=router(App{store,token:Arc::new("test-token".into()),bus,writes:Arc::new(Mutex::new(()))});
+        assert_eq!(call(&app,"GET","/healthz",false,Value::Null).await.status(),200);
+        assert_eq!(call(&app,"GET","/v1/devices",false,Value::Null).await.status(),401);
+        let r=call(&app,"POST","/v1/devices",true,json!({"deviceId":"dev","name":"Windows","platform":"windows"})).await;
+        assert_eq!(r.status(),200);
+        let payload=json!({"deviceId":"dev","operations":[{"eventId":"e1","entity":"dictations","entityId":"one","operation":"create","payload":{"text":"hola"}}]});
+        assert_eq!(read(call(&app,"POST","/v1/sync/push",true,payload.clone()).await).await["accepted"],1);
+        let retry=read(call(&app,"POST","/v1/sync/push",true,payload).await).await;
+        assert_eq!(retry["accepted"],0);assert_eq!(retry["acknowledgedEventIds"],json!(["e1"]));
+        let r=call(&app,"POST","/v1/meetings",true,json!({"meetingId":"m1","title":"Prueba","transcript":"Hola"})).await;
+        assert_eq!(r.status(),201);assert_eq!(r.headers()["location"],"/v1/meetings/m1");
+        assert_eq!(call(&app,"GET","/v1/meetings",true,Value::Null).await.status(),200);
+        let events=read(call(&app,"GET","/v1/sync/pull?after=0&limit=500",true,Value::Null).await).await;
+        assert_eq!(events.as_array().unwrap().len(),3);
+        let upload=|hash:&str|HttpRequest::builder().method("POST").uri("/v1/meetings/m1/audio?filename=test.wav").header("authorization","Bearer test-token").header("x-flow-sha256",hash).body(Body::from("abcdef")).unwrap();
+        assert_eq!(app.clone().oneshot(upload("wrong")).await.unwrap().status(),400);
+        let ok=app.clone().oneshot(upload("")).await.unwrap();
+        assert_eq!(ok.status(),200);
+        let r=app.oneshot(HttpRequest::builder().uri("/v1/meetings/m1/audio").header("authorization","Bearer test-token").header("range","bytes=1-3").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(),206);assert_eq!(&to_bytes(r.into_body(),100).await.unwrap()[..],b"bcd");
+    }
 }
