@@ -2,9 +2,9 @@ name: Native bridge checks
 on:
   push:
     branches: [migration/rust]
-    paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', '.github/workflows/native-bridge.yml']
+    paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', 'tests/Flow.Windows.Checks/**', 'installer/**', '.github/workflows/native-bridge.yml']
   pull_request:
-    paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', '.github/workflows/native-bridge.yml']
+    paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', 'tests/Flow.Windows.Checks/**', 'installer/**', '.github/workflows/native-bridge.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
@@ -27,7 +27,10 @@ jobs:
           if (Test-Path "$llvm\libclang.dll") { "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV }
       - run: cargo +stable test -p flow-native --features local-whisper
       - run: cargo +stable build -p flow-native --release --features local-whisper
-      - run: dotnet run --project tests/Flow.Windows.Checks -c Release
+      - name: Run checks with mandatory Rust backend
+        env:
+          FLOW_REQUIRE_RUST: '1'
+        run: dotnet run --project tests/Flow.Windows.Checks -c Release
       - name: Confirm native library was copied
         shell: pwsh
         run: |
@@ -68,6 +71,19 @@ jobs:
       - name: Build APK and lint
         working-directory: Flow.Android
         run: bash gradlew test assembleDebug lintDebug
+      - name: Enable KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run real JNI instrumentation on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: cd Flow.Android && bash gradlew connectedDebugAndroidTest
       - name: Verify native libraries included in APK
         run: |
           unzip -l Flow.Android/app/build/outputs/apk/debug/app-debug.apk | grep 'lib/arm64-v8a/libflow_native.so'

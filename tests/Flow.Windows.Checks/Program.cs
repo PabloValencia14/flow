@@ -39,6 +39,18 @@ try
         Console.WriteLine("PASS: " + message);
     }
 
+    if (Environment.GetEnvironmentVariable("FLOW_REQUIRE_RUST") == "1")
+    {
+        Check(RustCore.TryInvoke<string>(new { operation = "prepare", text = "Hola eh… equipo equipo" }, out var native, strict: true) && native == "Hola equipo",
+            "El núcleo Rust responde directamente; no se permite fallback");
+        var missingKey = await RustCore.EngineAsync<string>(new { operation = "groq_transcribe" }, null, CancellationToken.None);
+        Check(missingKey.Available && missingKey.Error == "missing_credential", "El puente de motores Rust responde sin acceder a la red");
+        var absentModel = await RustCore.EngineAsync<bool>(new { operation = "whisper_open", modelPath = Path.Combine(root, "no-model.bin") }, null, CancellationToken.None);
+        Check(absentModel.Available && absentModel.Error == "whisper_model_failed", "El motor Whisper está incluido en la DLL");
+        Check(RustCore.TryInvoke<long>(new { operation = "store_sequence", database = store.DatabasePath, layout = "windows" }, out var sequence, strict: true) && sequence == 0,
+            "SQLite Rust abre la base de datos real del host");
+    }
+
     Check(await store.GetStatisticsAsync() == new FlowStatistics(0, 0, 0, 0, 0, 0, 0),
         "El historial vacío muestra ceros, sin métricas de demostración");
     Insert("today", today.AddHours(12), 10, 60);
@@ -140,6 +152,9 @@ try
             "La conversión por bloques conserva las muestras seleccionadas");
     }
     var pureSilenceWav = BuildTestWave(2_000, (_, _) => 0);
+    if (Environment.GetEnvironmentVariable("FLOW_REQUIRE_RUST") == "1")
+        Check(RustCore.TrySpeechEnergy(pureSilenceWav, null, null, out var nativeSpeech) && !nativeSpeech,
+            "El analizador acústico binario Rust responde directamente");
     Check(!AudioCapture.HasSpeechEnergy(pureSilenceWav), "La puerta de energía rechaza el silencio puro");
 
     var singleClickWav = BuildTestWave(2_000, (idx, ms) => ms is >= 500 and < 520 ? (short)(Math.Sin(idx * 0.25) * 4_500) : (short)0);

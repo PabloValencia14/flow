@@ -21,6 +21,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Flow.Windows.Checks" />
+  </ItemGroup>
+  <ItemGroup>
     <Resource Include="FlowLogo.png" />
     <Resource Include="FlowLogo.ico" />
   </ItemGroup>
