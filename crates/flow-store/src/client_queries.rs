@@ -3,9 +3,14 @@ use rusqlite::Row;
 fn parsed_array(s:Option<String>)->Value{
     s.and_then(|x|serde_json::from_str::<Value>(&x).ok()).filter(Value::is_array).unwrap_or_else(||json!([]))
 }
-fn timestamp(s:String)->String{
-    if DateTime::parse_from_rfc3339(&s).is_ok(){return s}
-    if let Ok(d)=chrono::NaiveDateTime::parse_from_str(&s,"%Y-%m-%d %H:%M:%S"){return d.and_utc().to_rfc3339()}
+fn timestamp(s: String) -> String {
+    // Chrono accepts a space separator, but System.Text.Json requires a T.
+    if let Ok(date) = DateTime::parse_from_rfc3339(&s) {
+        return date.to_rfc3339();
+    }
+    if let Ok(date) = chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S%.f") {
+        return date.and_utc().to_rfc3339();
+    }
     s
 }
 fn collect<P:rusqlite::Params>(conn:&Connection,sql:&str,params:P,read:impl FnMut(&Row<'_>)->rusqlite::Result<Value>)->Result<Vec<Value>>{

@@ -57,6 +57,17 @@ try
         Check(absentModel.Available && absentModel.Error == "whisper_model_failed", "El motor Whisper está incluido en la DLL");
         Check(RustCore.TryInvoke<long>(new { operation = "store_sequence", database = store.DatabasePath, layout = "windows" }, out var sequence, strict: true) && sequence == 0,
             "SQLite Rust abre la base de datos real del host");
+
+        Sql("""
+            INSERT INTO meetings(id, title, started_at, ended_at)
+            VALUES('legacy-dates', 'Reunión de prueba',
+                   '2026-01-15 10:00:00.123+01:00', '2026-01-15 09:30:00.123456+00:00');
+            """);
+        var meeting = (await store.GetMeetingsAsync()).Single();
+        var expectedStart = new DateTimeOffset(2026, 1, 15, 10, 0, 0, 123, TimeSpan.FromHours(1));
+        var expectedEnd = new DateTimeOffset(2026, 1, 15, 9, 30, 0, TimeSpan.Zero).AddTicks(1234560);
+        Check(meeting.StartedAt.EqualsExact(expectedStart) && meeting.EndedAt?.EqualsExact(expectedEnd) == true,
+            "El puente Rust conserva las fechas SQLite de reuniones con fracciones y desplazamiento UTC");
     }
 
     Check(OpenRouterContextCorrector.ResolveModel("openai/gpt-oss-20b:free") == "openrouter/free" &&
