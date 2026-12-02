@@ -417,7 +417,7 @@
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="Perfil" FontSize="11.5" Foreground="{DynamicResource BrushTextMuted}" Margin="0,0,0,4" />
-                                            <ComboBox x:Name="WorkStyleComboBox" SelectedValuePath="Tag" MinHeight="36" Padding="8,5" FontSize="12.5" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}" BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" SelectionChanged="StyleSelection_Changed" AutomationProperties.Name="Estilo para mensajes de trabajo">
+                                            <ComboBox x:Name="WorkStyleComboBox" SelectedValuePath="Tag" MinHeight="36" Padding="8,5" FontSize="12.5" SelectionChanged="StyleSelection_Changed" AutomationProperties.Name="Estilo para mensajes de trabajo">
                                                 <ComboBoxItem Content="Automático" Tag="auto" />
                                                 <ComboBoxItem Content="Profesional" Tag="professional" />
                                                 <ComboBoxItem Content="Conciso" Tag="concise" />
@@ -442,7 +442,7 @@
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="Perfil" FontSize="11.5" Foreground="{DynamicResource BrushTextMuted}" Margin="0,0,0,4" />
-                                            <ComboBox x:Name="EmailStyleComboBox" SelectedValuePath="Tag" MinHeight="36" Padding="8,5" FontSize="12.5" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}" BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" SelectionChanged="StyleSelection_Changed" AutomationProperties.Name="Estilo para correos electrónicos">
+                                            <ComboBox x:Name="EmailStyleComboBox" SelectedValuePath="Tag" MinHeight="36" Padding="8,5" FontSize="12.5" SelectionChanged="StyleSelection_Changed" AutomationProperties.Name="Estilo para correos electrónicos">
                                                 <ComboBoxItem Content="Automático" Tag="auto" />
                                                 <ComboBoxItem Content="Formal" Tag="formal" />
                                                 <ComboBoxItem Content="Profesional" Tag="professional" />
@@ -467,7 +467,7 @@
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="Perfil" FontSize="11.5" Foreground="{DynamicResource BrushTextMuted}" Margin="0,0,0,4" />
-                                            <ComboBox x:Name="CodeStyleComboBox" SelectedValuePath="Tag" MinHeight="36" Padding="8,5" FontSize="12.5" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}" BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" SelectionChanged="StyleSelection_Changed" AutomationProperties.Name="Estilo para código y prompts">
+                                            <ComboBox x:Name="CodeStyleComboBox" SelectedValuePath="Tag" MinHeight="36" Padding="8,5" FontSize="12.5" SelectionChanged="StyleSelection_Changed" AutomationProperties.Name="Estilo para código y prompts">
                                                 <ComboBoxItem Content="Automático" Tag="auto" />
                                                 <ComboBoxItem Content="Técnico" Tag="technical" />
                                                 <ComboBoxItem Content="Literal" Tag="neutral" />
@@ -491,7 +491,7 @@
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="Perfil" FontSize="11.5" Foreground="{DynamicResource BrushTextMuted}" Margin="0,0,0,4" />
-                                            <ComboBox x:Name="PersonalStyleComboBox" SelectedValuePath="Tag" MinHeight="36" Padding="8,5" FontSize="12.5" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}" BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" SelectionChanged="StyleSelection_Changed" AutomationProperties.Name="Estilo para mensajes personales">
+                                            <ComboBox x:Name="PersonalStyleComboBox" SelectedValuePath="Tag" MinHeight="36" Padding="8,5" FontSize="12.5" SelectionChanged="StyleSelection_Changed" AutomationProperties.Name="Estilo para mensajes personales">
                                                 <ComboBoxItem Content="Automático" Tag="auto" />
                                                 <ComboBoxItem Content="Cercano" Tag="casual" />
                                                 <ComboBoxItem Content="Profesional" Tag="professional" />
@@ -598,8 +598,7 @@
                                 <Border Style="{StaticResource WisprCard}" Margin="0,0,0,12">
                                     <StackPanel>
                                         <TextBlock Text="ENTRADA DE AUDIO" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource BrushTextMuted}" Margin="0,0,0,8" />
-                                        <ComboBox x:Name="MicrophoneComboBox" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}"
-                                                  BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" Padding="10,8" FontSize="13"
+                                        <ComboBox x:Name="MicrophoneComboBox" Padding="10,8" FontSize="13"
                                                   SelectionChanged="MicrophoneComboBox_SelectionChanged" />
                                     </StackPanel>
                                 </Border>
@@ -656,14 +655,14 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="Transcripción" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,4" />
-                                                <ComboBox x:Name="TranscriptionProviderComboBox" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}" BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" Padding="8,6" SelectionChanged="LocalEngineSelection_Changed">
+                                                <ComboBox x:Name="TranscriptionProviderComboBox" SelectionChanged="LocalEngineSelection_Changed">
                                                     <ComboBoxItem Content="Groq (nube)" Tag="groq" />
                                                     <ComboBoxItem Content="Whisper (local)" Tag="whisper" />
                                                 </ComboBox>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
                                                 <TextBlock Text="Corrección" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,4" />
-                                                <ComboBox x:Name="CorrectionProviderComboBox" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}" BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" Padding="8,6" SelectionChanged="LocalEngineSelection_Changed">
+                                                <ComboBox x:Name="CorrectionProviderComboBox" SelectionChanged="LocalEngineSelection_Changed">
                                                     <ComboBoxItem Content="Groq (nube)" Tag="groq" />
                                                     <ComboBoxItem Content="OpenRouter (nube)" Tag="openrouter" />
                                                     <ComboBoxItem Content="Ollama (local)" Tag="ollama" />
@@ -679,7 +678,7 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="Vista previa en la burbuja" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,4" />
-                                                <ComboBox x:Name="TranscriptPreviewModeComboBox" AutomationProperties.Name="Vista previa en la burbuja" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}" BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" Padding="8,6" SelectionChanged="LocalEngineSelection_Changed">
+                                                <ComboBox x:Name="TranscriptPreviewModeComboBox" AutomationProperties.Name="Vista previa en la burbuja" SelectionChanged="LocalEngineSelection_Changed">
                                                     <ComboBoxItem Content="Palabra por palabra (progresivo)" Tag="word" />
                                                     <ComboBoxItem Content="En bloque (por fragmentos)" Tag="block" />
                                                 </ComboBox>
@@ -695,7 +694,7 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="Modelo Whisper" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,4" />
-                                                <ComboBox x:Name="WhisperModelComboBox" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}" BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" Padding="8,6" SelectionChanged="LocalEngineSelection_Changed">
+                                                <ComboBox x:Name="WhisperModelComboBox" SelectionChanged="LocalEngineSelection_Changed">
                                                     <ComboBoxItem Content="small · más preciso" Tag="small" />
                                                     <ComboBoxItem Content="base · más ligero" Tag="base" />
                                                     <ComboBoxItem Content="tiny · mínimo" Tag="tiny" />
@@ -725,9 +724,7 @@
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="Modelo OpenRouter" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,4" />
                                                 <ComboBox x:Name="OpenRouterModelInput" IsEditable="True" Text="openrouter/free"
-                                                          AutomationProperties.Name="Modelo gratuito de OpenRouter"
-                                                          Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}"
-                                                          BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" Padding="8,6" />
+                                                          AutomationProperties.Name="Modelo gratuito de OpenRouter" />
                                                 <WrapPanel Margin="0,6,0,0">
                                                     <Button Content="Guardar" Style="{StaticResource WisprGhostButton}" Click="SaveOpenRouterModel_Click" />
                                                     <Button x:Name="RefreshOpenRouterModelsButton" Content="Actualizar lista" Style="{StaticResource WisprGhostButton}" Margin="8,0,0,0" Click="RefreshOpenRouterModels_Click" />
