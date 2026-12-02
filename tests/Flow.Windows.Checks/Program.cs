@@ -45,11 +45,24 @@ try
             "El núcleo Rust responde directamente; no se permite fallback");
         var missingKey = await RustCore.EngineAsync<string>(new { operation = "groq_transcribe" }, null, CancellationToken.None);
         Check(missingKey.Available && missingKey.Error == "missing_credential", "El puente de motores Rust responde sin acceder a la red");
+        var noOpenRouterKey = await RustCore.EngineAsync<string>(
+            new { operation = "openrouter_correct", model = "openrouter/free" }, null, CancellationToken.None);
+        Check(noOpenRouterKey.Available && noOpenRouterKey.Error == "missing_credential",
+            "OpenRouter tiene una ruta Rust y rechaza peticiones sin credencial");
+        var paidOpenRouter = await RustCore.EngineAsync<string>(
+            new { operation = "openrouter_correct", model = "openai/gpt-oss-20b", apiKey = "test-only" }, null, CancellationToken.None);
+        Check(paidOpenRouter.Available && paidOpenRouter.Error == "invalid_model",
+            "Rust rechaza un identificador de OpenRouter sin garantía de coste cero");
         var absentModel = await RustCore.EngineAsync<bool>(new { operation = "whisper_open", modelPath = Path.Combine(root, "no-model.bin") }, null, CancellationToken.None);
         Check(absentModel.Available && absentModel.Error == "whisper_model_failed", "El motor Whisper está incluido en la DLL");
         Check(RustCore.TryInvoke<long>(new { operation = "store_sequence", database = store.DatabasePath, layout = "windows" }, out var sequence, strict: true) && sequence == 0,
             "SQLite Rust abre la base de datos real del host");
     }
+
+    Check(OpenRouterContextCorrector.ResolveModel("openai/gpt-oss-20b:free") == "openrouter/free" &&
+        OpenRouterContextCorrector.ResolveModel("google/gemma-4-26b-a4b-it:free") == "google/gemma-4-26b-a4b-it:free" &&
+        !OpenRouterContextCorrector.IsValidModelName("openai/gpt-oss-20b"),
+        "Se recupera el modelo gratuito anterior sin convertirlo en un modelo de pago");
 
     Check(await store.GetStatisticsAsync() == new FlowStatistics(0, 0, 0, 0, 0, 0, 0),
         "El historial vacío muestra ceros, sin métricas de demostración");

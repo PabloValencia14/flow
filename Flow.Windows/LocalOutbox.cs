@@ -16,6 +16,7 @@ internal static class FlowSettingKeys
     public const string TranscriptPreviewMode = "transcript_preview_mode";
     public const string CorrectionProvider = "local_correction_provider";
     public const string OllamaModel = "local_ollama_model";
+    public const string OpenRouterModel = "openrouter_model";
 }
 
 public sealed record DictationHistoryItem(

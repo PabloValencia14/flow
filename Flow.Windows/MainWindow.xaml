@@ -645,8 +645,8 @@
                                 <!-- Local speech and text models -->
                                 <Border Style="{StaticResource WisprCard}" Margin="0,0,0,12">
                                     <StackPanel>
-                                        <TextBlock Text="Modelos locales" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" />
-                                        <TextBlock Text="Elige por separado cómo transcribir y cómo corregir. Los modelos descargados se guardan en este equipo." FontSize="12.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,3,0,12" TextWrapping="Wrap" />
+                                        <TextBlock Text="Motores de transcripción y corrección" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" />
+                                        <TextBlock Text="Elige por separado cómo transcribir y corregir. Whisper y Ollama se ejecutan en este equipo; Groq y OpenRouter procesan la solicitud en la nube." FontSize="12.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,3,0,12" TextWrapping="Wrap" />
 
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -665,6 +665,7 @@
                                                 <TextBlock Text="Corrección" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,4" />
                                                 <ComboBox x:Name="CorrectionProviderComboBox" Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}" BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" Padding="8,6" SelectionChanged="LocalEngineSelection_Changed">
                                                     <ComboBoxItem Content="Groq (nube)" Tag="groq" />
+                                                    <ComboBoxItem Content="OpenRouter (nube)" Tag="openrouter" />
                                                     <ComboBoxItem Content="Ollama (local)" Tag="ollama" />
                                                 </ComboBox>
                                             </StackPanel>
@@ -715,6 +716,26 @@
                                                 <TextBlock x:Name="OllamaModelStatus" Text="Solo se conecta a Ollama en este equipo." FontSize="11" Foreground="{DynamicResource BrushTextMuted}" Margin="0,6,0,0" TextWrapping="Wrap" />
                                             </StackPanel>
                                         </Grid>
+                                        <Grid Margin="0,10,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="12" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Modelo OpenRouter" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,4" />
+                                                <ComboBox x:Name="OpenRouterModelInput" IsEditable="True" Text="openrouter/free"
+                                                          AutomationProperties.Name="Modelo gratuito de OpenRouter"
+                                                          Background="{DynamicResource BrushBgInput}" Foreground="{DynamicResource BrushTextPrimary}"
+                                                          BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1" Padding="8,6" />
+                                                <WrapPanel Margin="0,6,0,0">
+                                                    <Button Content="Guardar" Style="{StaticResource WisprGhostButton}" Click="SaveOpenRouterModel_Click" />
+                                                    <Button x:Name="RefreshOpenRouterModelsButton" Content="Actualizar lista" Style="{StaticResource WisprGhostButton}" Margin="8,0,0,0" Click="RefreshOpenRouterModels_Click" />
+                                                </WrapPanel>
+                                                <TextBlock x:Name="OpenRouterModelStatus" Text="Identificador editable en formato proveedor/modelo." FontSize="11" Foreground="{DynamicResource BrushTextMuted}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="2" Text="openrouter/free elige un modelo gratuito disponible. También puedes fijar una variante :free concreta." FontSize="11" Foreground="{DynamicResource BrushTextMuted}" VerticalAlignment="Top" TextWrapping="Wrap" />
+                                        </Grid>
                                     </StackPanel>
                                 </Border>
 
@@ -729,7 +750,7 @@
                                             <TextBlock Text="Iniciar Automáticamente con Windows" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" />
                                             <TextBlock Text="Abre Flow en segundo plano al iniciar sesión." FontSize="12.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,3,0,0" />
                                         </StackPanel>
-                                        <CheckBox x:Name="ToggleAutoStart" Grid.Column="1" IsChecked="True" VerticalAlignment="Center" Checked="ToggleAutoStart_Changed" Unchecked="ToggleAutoStart_Changed" />
+                                        <CheckBox x:Name="ToggleAutoStart" Grid.Column="1" VerticalAlignment="Center" Checked="ToggleAutoStart_Changed" Unchecked="ToggleAutoStart_Changed" />
                                     </Grid>
                                 </Border>
 

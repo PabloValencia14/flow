@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private bool _loadingMicrophone = true;
     private bool _loadingSounds = true;
     private bool _loadingLocalEngineSettings = true;
+    private bool _loadingAutoStart = true;
     // XAML can raise Checked/Unchecked while InitializeComponent is still
     // wiring named controls. Ignore those early events until Loaded.
     private bool _loadingCorrectionOptions = true;
@@ -45,6 +46,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         _client = new FlowClient(UpdateStatus);
+        _client.CaptureStatusChanged += message => Dispatcher.BeginInvoke(() => UpdateStatus(message));
         _shortcut = new ShortcutHook();
         _flowBar = new RecordingIndicatorWindow();
 
@@ -151,7 +153,9 @@ public partial class MainWindow : Window
 
             var savedMicrophone = await _client.Outbox.GetSettingAsync(FlowSettingKeys.AudioInputDevice);
             PopulateMicrophones(savedMicrophone);
-            ToggleAutoStart.IsChecked = StartupHelper.IsAutoStartEnabled();
+            _loadingAutoStart = true;
+            try { ToggleAutoStart.IsChecked = StartupHelper.IsAutoStartEnabled(); }
+            finally { _loadingAutoStart = false; }
             _loadingSounds = true;
             try
             {
@@ -1064,13 +1068,27 @@ public partial class MainWindow : Window
             SetComboBoxTag(TranscriptionProviderComboBox,
                 await _client.Outbox.GetSettingAsync(FlowSettingKeys.TranscriptionProvider, "groq") ?? "groq");
             SetComboBoxTag(CorrectionProviderComboBox,
-                await _client.Outbox.GetSettingAsync(FlowSettingKeys.CorrectionProvider, "groq") ?? "groq");
+                OpenRouterContextCorrector.ResolveProvider(
+                    await _client.Outbox.GetSettingAsync(FlowSettingKeys.CorrectionProvider)));
             SetComboBoxTag(TranscriptPreviewModeComboBox,
                 await _client.Outbox.GetSettingAsync(FlowSettingKeys.TranscriptPreviewMode, "word") ?? "word");
             SetComboBoxTag(WhisperModelComboBox,
                 await _client.Outbox.GetSettingAsync(FlowSettingKeys.TranscriptionModel, LocalWhisperTranscriber.DefaultModel) ?? LocalWhisperTranscriber.DefaultModel);
             OllamaModelInput.Text = await _client.Outbox.GetSettingAsync(FlowSettingKeys.OllamaModel, LocalOllamaCorrector.DefaultModel)
                 ?? LocalOllamaCorrector.DefaultModel;
+            var savedOpenRouterModel = await _client.Outbox.GetSettingAsync(FlowSettingKeys.OpenRouterModel);
+            var openRouterModel = OpenRouterContextCorrector.ResolveModel(savedOpenRouterModel);
+            if (savedOpenRouterModel is not null && !string.Equals(savedOpenRouterModel, openRouterModel, StringComparison.Ordinal))
+            {
+                await _client.Outbox.SetSettingAsync(FlowSettingKeys.OpenRouterModel, openRouterModel);
+                OpenRouterModelStatus.Text = $"Se actualizó el modelo anterior a {openRouterModel}.";
+            }
+            else
+            {
+                OpenRouterModelStatus.Text = $"Modelo seleccionado: {openRouterModel}.";
+            }
+            OpenRouterModelInput.ItemsSource = new[] { OpenRouterContextCorrector.DefaultModel, openRouterModel }.Distinct();
+            OpenRouterModelInput.Text = openRouterModel;
         }
         finally
         {
@@ -1103,7 +1121,12 @@ public partial class MainWindow : Window
                 var provider = GetComboBoxTag(CorrectionProviderComboBox);
                 if (provider is not null) await _client.Outbox.SetSettingAsync(FlowSettingKeys.CorrectionProvider, provider);
                 if (provider == "ollama") _ = LocalOllamaCorrector.EnsureServerRunningAsync();
-                UpdateStatus(provider == "ollama" ? "Ollama local seleccionado para la corrección." : "Groq seleccionado para la corrección.");
+                UpdateStatus(provider switch
+                {
+                    "ollama" => "Ollama local seleccionado para la corrección.",
+                    "openrouter" => "OpenRouter seleccionado para la corrección.",
+                    _ => "Groq seleccionado para la corrección."
+                });
             }
             else if (ReferenceEquals(sender, TranscriptPreviewModeComboBox))
             {
@@ -1157,6 +1180,48 @@ public partial class MainWindow : Window
             UpdateStatus("Modelo Ollama guardado en este equipo.");
         }
         catch (Exception error) { UpdateStatus($"No se pudo guardar el modelo Ollama: {error.Message}"); }
+    }
+
+    private async void SaveOpenRouterModel_Click(object sender, RoutedEventArgs e)
+    {
+        var model = OpenRouterModelInput.Text.Trim();
+        if (!OpenRouterContextCorrector.IsValidModelName(model))
+        {
+            OpenRouterModelStatus.Text = "Elige openrouter/free o escribe el identificador de una variante :free.";
+            UpdateStatus("Nombre de modelo OpenRouter no válido.");
+            return;
+        }
+
+        try
+        {
+            await _client.Outbox.SetSettingAsync(FlowSettingKeys.OpenRouterModel, model);
+            OpenRouterModelInput.Text = model;
+            OpenRouterModelStatus.Text = $"Modelo seleccionado: {model}.";
+            UpdateStatus("Modelo OpenRouter guardado en este equipo.");
+        }
+        catch (Exception error)
+        {
+            OpenRouterModelStatus.Text = "No se pudo guardar el modelo OpenRouter.";
+            UpdateStatus($"No se pudo guardar el modelo: {error.Message}");
+        }
+    }
+
+    private async void RefreshOpenRouterModels_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshOpenRouterModelsButton.IsEnabled = false;
+        try
+        {
+            var models = await OpenRouterContextCorrector.ListFreeModelsAsync();
+            var selection = OpenRouterModelInput.Text;
+            OpenRouterModelInput.ItemsSource = models;
+            OpenRouterModelInput.Text = selection;
+            OpenRouterModelStatus.Text = "Lista de modelos gratuitos actualizada.";
+        }
+        catch (Exception)
+        {
+            OpenRouterModelStatus.Text = "No se pudo actualizar la lista. Puedes seguir usando el modelo guardado.";
+        }
+        finally { RefreshOpenRouterModelsButton.IsEnabled = true; }
     }
 
     private async void DownloadOllamaModel_Click(object sender, RoutedEventArgs e)
@@ -1407,6 +1472,7 @@ public partial class MainWindow : Window
     }
     private void ToggleAutoStart_Changed(object sender, RoutedEventArgs e)
     {
+        if (_loadingAutoStart) return;
         StartupHelper.SetAutoStart(ToggleAutoStart.IsChecked == true);
     }
 

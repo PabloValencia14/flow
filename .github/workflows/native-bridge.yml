@@ -2,9 +2,9 @@ name: Native bridge checks
 on:
   push:
     branches: [migration/rust]
-    paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', 'tests/Flow.Windows.Checks/**', 'installer/**', '.github/workflows/native-bridge.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', 'tests/Flow.Windows.Checks/**', 'installer/**', '.github/workflows/native-bridge.yml']
   pull_request:
-    paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', 'tests/Flow.Windows.Checks/**', 'installer/**', '.github/workflows/native-bridge.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', 'tests/Flow.Windows.Checks/**', 'installer/**', '.github/workflows/native-bridge.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
@@ -25,8 +25,8 @@ jobs:
         run: |
           $llvm = 'C:\Program Files\LLVM\bin'
           if (Test-Path "$llvm\libclang.dll") { "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV }
-      - run: cargo +stable test -p flow-native --features local-whisper
-      - run: cargo +stable build -p flow-native --release --features local-whisper
+      - run: cargo +stable test --locked -p flow-native --features local-whisper
+      - run: cargo +stable build --locked -p flow-native --release --features local-whisper
       - name: Run checks with mandatory Rust backend
         env:
           FLOW_REQUIRE_RUST: '1'
@@ -67,7 +67,7 @@ jobs:
       - run: rustup target add aarch64-linux-android x86_64-linux-android
       - run: cargo install cargo-ndk --locked
       - name: Build JNI libraries
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" cargo ndk -t arm64-v8a -t x86_64 -o Flow.Android/app/src/main/jniLibs build -p flow-native --release
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" cargo ndk -t arm64-v8a -t x86_64 -o Flow.Android/app/src/main/jniLibs build --locked -p flow-native --release
       - name: Build APK and lint
         working-directory: Flow.Android
         run: bash gradlew test assembleDebug lintDebug

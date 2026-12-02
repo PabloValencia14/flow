@@ -139,6 +139,7 @@ public sealed class LocalWhisperSession : IDisposable
     }
 
     public string Model { get; }
+    internal string ModelIdentifier => _nativeModelPath is null ? $"whisper.net/{Model}" : $"whisper-rust/{Model}";
 
     public async Task<IReadOnlyList<LocalWhisperSegment>> TranscribePreviewAsync(byte[] wav, CancellationToken cancellationToken)
     {

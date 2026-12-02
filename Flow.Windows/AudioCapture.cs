@@ -10,15 +10,37 @@ public sealed record AudioCaptureSnapshot(byte[] Raw, WaveFormat Format, long To
 
 public sealed class AudioCapture : IDisposable
 {
-    private WasapiCapture? _input;
+    private const int AutomaticNoPacketTimeoutMilliseconds = 1_200;
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(3);
+
+    private CaptureSession? _session;
     private string _inputDeviceName;
     private readonly MemoryStream _audio = new();
     private readonly object _audioLock = new();
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
+    private readonly HashSet<string> _attemptedDeviceIds = new(StringComparer.OrdinalIgnoreCase);
+    private List<string> _automaticCandidateDeviceIds = [];
+    private WaveFormat? _lastFormat;
+    private CancellationTokenSource? _recoveryCancellation;
+    private Task? _recoveryTask;
+    private string? _requestedDeviceId;
+    private string? _observedDefaultDeviceId;
+    private string? _workingAutomaticDeviceId;
+    private string? _lastCaptureError;
+    private long _captureGeneration;
+    private long _receivedBytes;
+    private bool _automaticDevice;
     private bool _started;
+    private bool _captureRequested;
+    private bool _disposed;
 
     public event Action<float>? LevelChanged;
+    public event Action<string>? CaptureStatusChanged;
 
-    public string InputDeviceName => _inputDeviceName;
+    public string InputDeviceName
+    {
+        get { lock (_audioLock) return _inputDeviceName; }
+    }
 
     public AudioCapture(string? deviceId = null)
     {
@@ -31,23 +53,37 @@ public sealed class AudioCapture : IDisposable
         var devices = new List<AudioDeviceInfo>();
         try
         {
-            var enumerator = new MMDeviceEnumerator();
+            using var enumerator = new MMDeviceEnumerator();
             MMDevice? defaultDevice = null;
             try
             {
-                defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
-            }
-            catch
-            {
-                try { defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console); }
-                catch { }
-            }
+                try
+                {
+                    defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+                }
+                catch
+                {
+                    try { defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console); }
+                    catch { }
+                }
 
-            var endpoints = enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
-            foreach (var endpoint in endpoints)
+                var endpoints = enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
+                foreach (var endpoint in endpoints)
+                {
+                    try
+                    {
+                        var isDefault = defaultDevice != null && endpoint.ID == defaultDevice.ID;
+                        devices.Add(new AudioDeviceInfo(endpoint.ID, endpoint.FriendlyName, isDefault));
+                    }
+                    finally
+                    {
+                        endpoint.Dispose();
+                    }
+                }
+            }
+            finally
             {
-                var isDefault = defaultDevice != null && endpoint.ID == defaultDevice.ID;
-                devices.Add(new AudioDeviceInfo(endpoint.ID, endpoint.FriendlyName, isDefault));
+                defaultDevice?.Dispose();
             }
         }
         catch
@@ -59,92 +95,568 @@ public sealed class AudioCapture : IDisposable
 
     public void ChangeDevice(string? deviceId)
     {
-        lock (_audioLock)
+        _lifecycleGate.Wait();
+        try
         {
-            var wasRecording = _started;
-            if (wasRecording)
+            ThrowIfDisposed();
+            bool wasRecording;
+            lock (_audioLock)
+                wasRecording = _captureRequested;
+            CancelRecoveryMonitor();
+
+            var oldSession = _session;
+            if (!wasRecording)
             {
-                _input?.StopRecording();
-                _started = false;
+                lock (_audioLock)
+                {
+                    _captureRequested = false;
+                    _started = false;
+                }
             }
 
-            _input?.Dispose();
-            _input = null;
+            if (oldSession is not null)
+                oldSession.Dispose();
+
+            lock (_audioLock)
+            {
+                _session = null;
+                _captureRequested = false;
+                _started = false;
+                _captureGeneration++;
+                _receivedBytes = 0;
+                _lastFormat = null;
+                _audio.SetLength(0);
+                _audio.Position = 0;
+            }
 
             SetupDevice(deviceId);
 
             if (wasRecording)
-            {
-                Start();
-            }
+                StartUnderLifecycleGate();
+        }
+        finally
+        {
+            _lifecycleGate.Release();
         }
     }
 
     private void SetupDevice(string? deviceId)
     {
-        try
+        _automaticDevice = string.IsNullOrWhiteSpace(deviceId);
+        _requestedDeviceId = _automaticDevice ? null : deviceId;
+        lock (_audioLock)
         {
-            var enumerator = new MMDeviceEnumerator();
-            MMDevice? device = null;
+            _observedDefaultDeviceId = null;
+            _workingAutomaticDeviceId = null;
+        }
+        _automaticCandidateDeviceIds = _automaticDevice
+            ? GetAutomaticCandidateDeviceIds()
+            : [_requestedDeviceId!];
+        _lastCaptureError = null;
 
-            if (!string.IsNullOrEmpty(deviceId))
+        if (_automaticDevice)
+        {
+            foreach (var candidateId in _automaticCandidateDeviceIds)
             {
                 try
                 {
-                    device = enumerator.GetDevice(deviceId);
+                    SetOpenedSession(OpenSession(candidateId));
+                    return;
                 }
-                catch
+                catch (Exception error)
                 {
-                    // Fall back to default if specified device is disconnected
-                    device = null;
+                    _lastCaptureError = error.Message;
                 }
             }
 
-            device ??= enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
-            _inputDeviceName = device.FriendlyName;
-            _input = new WasapiCapture(device, useEventSync: false, audioBufferMillisecondsLength: 80);
-            _input.DataAvailable += (_, args) =>
-            {
-                lock (_audioLock)
-                {
-                    if (_started)
-                    {
-                        _audio.Write(args.Buffer, 0, args.BytesRecorded);
-                    }
-                }
-                LevelChanged?.Invoke(MeasurePeak(args.Buffer, args.BytesRecorded, _input.WaveFormat));
-            };
+            lock (_audioLock)
+                _inputDeviceName = "Micrófono automático (sin endpoint disponible)";
+            return;
         }
-        catch (Exception)
+
+        try
         {
-            // Fallback to legacy default WasapiCapture
-            var defDevice = WasapiCapture.GetDefaultCaptureDevice();
-            _inputDeviceName = defDevice.FriendlyName;
-            _input = new WasapiCapture(defDevice, useEventSync: false, audioBufferMillisecondsLength: 100);
-            _input.DataAvailable += (_, args) =>
+            SetOpenedSession(OpenSession(_requestedDeviceId!));
+        }
+        catch (Exception error)
+        {
+            _lastCaptureError = error.Message;
+            lock (_audioLock)
+                _inputDeviceName = "Micrófono seleccionado (no disponible)";
+        }
+    }
+
+    private static List<string> GetAutomaticCandidateDeviceIds()
+        => GetInputDevices()
+            .OrderByDescending(device => device.IsDefault)
+            .ThenBy(device => device.Name.Contains("virtual", StringComparison.OrdinalIgnoreCase))
+            .ThenBy(device => device.Id, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(device => device.Id, StringComparer.Ordinal)
+            .Select(device => device.Id)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private List<string> GetPreferredAutomaticCandidates()
+    {
+        var candidates = GetAutomaticCandidateDeviceIds();
+        lock (_audioLock)
+        {
+            var defaultId = candidates.FirstOrDefault();
+            if (!string.Equals(defaultId, _observedDefaultDeviceId, StringComparison.OrdinalIgnoreCase))
+                _workingAutomaticDeviceId = null;
+            _observedDefaultDeviceId = defaultId;
+
+            var preferredIndex = candidates.FindIndex(id =>
+                string.Equals(id, _workingAutomaticDeviceId, StringComparison.OrdinalIgnoreCase));
+            if (preferredIndex > 0)
             {
-                lock (_audioLock)
-                {
-                    if (_started)
-                    {
-                        _audio.Write(args.Buffer, 0, args.BytesRecorded);
-                    }
-                }
-                LevelChanged?.Invoke(MeasurePeak(args.Buffer, args.BytesRecorded, _input.WaveFormat));
+                var preferred = candidates[preferredIndex];
+                candidates.RemoveAt(preferredIndex);
+                candidates.Insert(0, preferred);
+            }
+        }
+        return candidates;
+    }
+
+    private CaptureSession OpenSession(string deviceId)
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        var device = enumerator.GetDevice(deviceId);
+        WasapiCapture? capture = null;
+        try
+        {
+            capture = new WasapiCapture(device, useEventSync: false, audioBufferMillisecondsLength: 80);
+            CaptureSession? session = null;
+            EventHandler<WaveInEventArgs> dataHandler = (_, args) =>
+            {
+                if (session is not null)
+                    OnDataAvailable(session, args);
             };
+            EventHandler<StoppedEventArgs> stoppedHandler = (_, args) =>
+            {
+                if (session is not null)
+                    OnRecordingStopped(session, args);
+            };
+            session = new CaptureSession(deviceId, device.FriendlyName, device, capture, dataHandler, stoppedHandler);
+            capture.DataAvailable += dataHandler;
+            capture.RecordingStopped += stoppedHandler;
+            return session;
+        }
+        catch
+        {
+            capture?.Dispose();
+            device.Dispose();
+            throw;
+        }
+    }
+
+    private void SetOpenedSession(CaptureSession session)
+    {
+        lock (_audioLock)
+        {
+            _session = session;
+            _inputDeviceName = session.DeviceName;
+            _lastFormat = session.Capture.WaveFormat;
         }
     }
 
     public void Start()
     {
-        if (_started || _input == null) return;
+        _lifecycleGate.Wait();
+        try
+        {
+            ThrowIfDisposed();
+            StartUnderLifecycleGate();
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    private void StartUnderLifecycleGate()
+    {
         lock (_audioLock)
         {
+            if (_captureRequested)
+                return;
+
             _audio.SetLength(0);
             _audio.Position = 0;
+            _receivedBytes = 0;
+            _lastFormat = _session?.Capture.WaveFormat;
+            _captureRequested = true;
+            _started = false;
         }
-        _input.StartRecording();
-        _started = true;
+
+        _attemptedDeviceIds.Clear();
+        _lastCaptureError = null;
+        _automaticCandidateDeviceIds = _automaticDevice
+            ? GetPreferredAutomaticCandidates()
+            : _requestedDeviceId is null ? [] : [_requestedDeviceId];
+
+        if (_automaticDevice && _session is not null && _automaticCandidateDeviceIds.Count == 0)
+            _automaticCandidateDeviceIds.Add(_session.DeviceId);
+
+        if (_automaticDevice && _session is not null && _automaticCandidateDeviceIds.Count > 0 &&
+            !string.Equals(_session.DeviceId, _automaticCandidateDeviceIds[0], StringComparison.OrdinalIgnoreCase))
+        {
+            var staleSession = _session;
+            lock (_audioLock)
+            {
+                _session = null;
+                _captureGeneration++;
+            }
+            staleSession.Dispose();
+        }
+
+        var candidateIds = _automaticCandidateDeviceIds.ToList();
+        if (!_automaticDevice && _requestedDeviceId is not null)
+            candidateIds = [_requestedDeviceId];
+
+        foreach (var candidateId in candidateIds)
+        {
+            if (!TryStartDevice(candidateId, out var error))
+            {
+                if (error is not null)
+                    _lastCaptureError = error.Message;
+                continue;
+            }
+
+            BeginRecoveryMonitor();
+            return;
+        }
+
+        lock (_audioLock)
+        {
+            _captureRequested = false;
+            _started = false;
+        }
+
+        var detail = string.IsNullOrWhiteSpace(_lastCaptureError) ? string.Empty : $" Detalle: {_lastCaptureError}";
+        var message = _automaticDevice
+            ? $"No se pudo iniciar la captura con ningún endpoint de micrófono activo.{detail}"
+            : $"No se pudo iniciar el micrófono seleccionado «{_inputDeviceName}».{detail}";
+        throw new InvalidOperationException(message);
+    }
+
+    private bool TryStartDevice(string deviceId, out Exception? error)
+    {
+        error = null;
+        if (!_attemptedDeviceIds.Add(deviceId))
+            return false;
+
+        CaptureSession session;
+        if (_session is not null && string.Equals(_session.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            session = _session;
+        }
+        else
+        {
+            try
+            {
+                session = OpenSession(deviceId);
+            }
+            catch (Exception openError)
+            {
+                error = openError;
+                return false;
+            }
+        }
+
+        return TryStartSession(session, out error);
+    }
+
+    private bool TryStartSession(CaptureSession session, out Exception? error)
+    {
+        error = null;
+        PrepareSessionForStart(session);
+        try
+        {
+            session.Capture.StartRecording();
+            return true;
+        }
+        catch (Exception startError)
+        {
+            error = startError;
+            lock (_audioLock)
+            {
+                if (ReferenceEquals(_session, session))
+                {
+                    _started = false;
+                    _session = null;
+                    _captureGeneration++;
+                }
+            }
+            session.Dispose();
+            return false;
+        }
+    }
+
+    private void PrepareSessionForStart(CaptureSession session)
+    {
+        lock (_audioLock)
+        {
+            _session = session;
+            _inputDeviceName = session.DeviceName;
+            _lastFormat = session.Capture.WaveFormat;
+            _captureGeneration++;
+            _captureRequested = true;
+            _started = true;
+            session.ResetStoppedSignal();
+        }
+    }
+
+    private void BeginRecoveryMonitor()
+    {
+        if (!_automaticDevice || _session is null)
+            return;
+
+        var cancellation = new CancellationTokenSource();
+        _recoveryCancellation = cancellation;
+        var generation = _captureGeneration;
+        _recoveryTask = Task.Run(() => MonitorInitialPacketsAsync(generation, cancellation.Token));
+    }
+
+    private async Task MonitorInitialPacketsAsync(long generation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(AutomaticNoPacketTimeoutMilliseconds, cancellationToken).ConfigureAwait(false);
+                await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                RecoveryOutcome outcome;
+                try
+                {
+                    if (!IsRecoveryPending(generation))
+                        return;
+                    if (HasCapturedBytes())
+                        return;
+
+                    outcome = await RecoverAutomaticCaptureAsync(cancellationToken).ConfigureAwait(false);
+                    if (outcome != RecoveryOutcome.StartedAnotherEndpoint)
+                        return;
+                    generation = _captureGeneration;
+                }
+                finally
+                {
+                    _lifecycleGate.Release();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception error)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return;
+            await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (IsRecoveryPending(generation) && !HasCapturedBytes())
+                    SetCaptureUnavailable($"Falló la recuperación del micrófono automático: {error.Message}");
+            }
+            finally
+            {
+                _lifecycleGate.Release();
+            }
+        }
+    }
+
+    private bool IsRecoveryPending(long generation)
+    {
+        lock (_audioLock)
+            return !_disposed && _automaticDevice && _captureRequested && _captureGeneration == generation;
+    }
+
+    private bool HasCapturedBytes()
+    {
+        // WASAPI can deliver zero-valued silent frames with a positive byte count.
+        // Health is based on packet bytes, never on peak or speech energy.
+        lock (_audioLock)
+            return _receivedBytes > 0;
+    }
+
+    private async Task<RecoveryOutcome> RecoverAutomaticCaptureAsync(CancellationToken cancellationToken)
+    {
+        var previous = _session;
+        if (previous is not null)
+        {
+            bool wasStarted;
+            lock (_audioLock)
+                wasStarted = _started;
+            if (wasStarted)
+            {
+                try { previous.Capture.StopRecording(); }
+                catch { }
+            }
+
+            try
+            {
+                await previous.StoppedSignal.Task.WaitAsync(StopTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                InvalidateAndDisposeInBackground(previous);
+                SetCaptureUnavailable("El endpoint automático no respondió al detener WASAPI; no se cambió a otro dispositivo.");
+                return RecoveryOutcome.Finished;
+            }
+
+            if (HasCapturedBytes())
+            {
+                if (TryRestartSession(previous, out var restartError))
+                {
+                    RaiseCaptureStatus("El micrófono automático entregó sus primeros paquetes al cerrar WASAPI; se mantuvo el mismo dispositivo.");
+                    return RecoveryOutcome.Finished;
+                }
+
+                SetCaptureUnavailable($"El micrófono entregó audio tarde y no pudo reanudarse; se conservó el formato de esos datos. {restartError?.Message}");
+                return RecoveryOutcome.Finished;
+            }
+
+            lock (_audioLock)
+            {
+                if (ReferenceEquals(_session, previous))
+                {
+                    _session = null;
+                    _started = false;
+                    _captureGeneration++;
+                }
+            }
+            previous.Dispose();
+        }
+
+        foreach (var candidateId in _automaticCandidateDeviceIds)
+        {
+            if (_attemptedDeviceIds.Contains(candidateId))
+                continue;
+
+            var previousName = _inputDeviceName;
+            if (TryStartDevice(candidateId, out var error))
+            {
+                RaiseCaptureStatus($"«{previousName}» no entregó paquetes; se cambió al micrófono «{_inputDeviceName}».");
+                return RecoveryOutcome.StartedAnotherEndpoint;
+            }
+
+            if (error is not null)
+                _lastCaptureError = error.Message;
+        }
+
+        var detail = string.IsNullOrWhiteSpace(_lastCaptureError) ? string.Empty : $" Detalle: {_lastCaptureError}";
+        SetCaptureUnavailable($"El micrófono automático no entregó paquetes y fallaron los demás endpoints activos.{detail}");
+        return RecoveryOutcome.Finished;
+    }
+
+    private bool TryRestartSession(CaptureSession session, out Exception? error)
+    {
+        error = null;
+        PrepareSessionForStart(session);
+        try
+        {
+            session.Capture.StartRecording();
+            return true;
+        }
+        catch (Exception restartError)
+        {
+            error = restartError;
+            lock (_audioLock)
+            {
+                if (ReferenceEquals(_session, session))
+                {
+                    _started = false;
+                    _captureRequested = false;
+                    _session = null;
+                    _captureGeneration++;
+                }
+            }
+            session.Dispose();
+            return false;
+        }
+    }
+
+    private void InvalidateAndDisposeInBackground(CaptureSession session)
+    {
+        lock (_audioLock)
+        {
+            if (ReferenceEquals(_session, session))
+            {
+                _captureRequested = false;
+                _started = false;
+                _session = null;
+                _captureGeneration++;
+            }
+        }
+        session.DetachHandlers();
+        _ = DisposeSessionSafelyAsync(session);
+    }
+
+    private void SetCaptureUnavailable(string message)
+    {
+        lock (_audioLock)
+        {
+            _captureRequested = false;
+            _started = false;
+        }
+        RaiseCaptureStatus(message);
+    }
+
+    private void RaiseCaptureStatus(string message)
+    {
+        try { CaptureStatusChanged?.Invoke(message); }
+        catch { }
+    }
+
+    private void CancelRecoveryMonitor()
+    {
+        var cancellation = _recoveryCancellation;
+        var task = _recoveryTask;
+        _recoveryCancellation = null;
+        _recoveryTask = null;
+        if (cancellation is null)
+            return;
+        try { cancellation.Cancel(); }
+        catch (ObjectDisposedException) { }
+        if (task is null || task.IsCompleted)
+            cancellation.Dispose();
+        else
+            _ = task.ContinueWith(
+                _ => cancellation.Dispose(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+    }
+
+    private void OnDataAvailable(CaptureSession session, WaveInEventArgs args)
+    {
+        var accepted = false;
+        lock (_audioLock)
+        {
+            if (_captureRequested && _started && ReferenceEquals(_session, session) && args.BytesRecorded > 0)
+            {
+                _audio.Write(args.Buffer, 0, args.BytesRecorded);
+                _receivedBytes += args.BytesRecorded;
+                if (_automaticDevice) _workingAutomaticDeviceId = session.DeviceId;
+                accepted = true;
+            }
+        }
+
+        if (accepted)
+        {
+            try { LevelChanged?.Invoke(MeasurePeak(args.Buffer, args.BytesRecorded, session.Capture.WaveFormat)); }
+            catch { }
+        }
+    }
+
+    private void OnRecordingStopped(CaptureSession session, StoppedEventArgs args)
+    {
+        lock (_audioLock)
+        {
+            if (ReferenceEquals(_session, session))
+                _started = false;
+        }
+        session.StoppedSignal.TrySetResult(args);
     }
 
     public async Task<byte[]> StopAsWaveAsync()
@@ -168,31 +680,60 @@ public sealed class AudioCapture : IDisposable
 
     public async Task<AudioCaptureSnapshot> StopAsSnapshotAsync(long startByte = 0, long? endByte = null)
     {
-        if (!_started || _input == null)
-            return GetSnapshot(startByte, endByte);
-
-        var recordingStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        EventHandler<StoppedEventArgs> stoppedHandler = (_, _) => recordingStopped.TrySetResult();
-        _input.RecordingStopped += stoppedHandler;
+        await _lifecycleGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            _input.StopRecording();
-            await recordingStopped.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            CancelRecoveryMonitor();
+
+            CaptureSession? session;
+            bool captureRequested;
+            bool started;
+            lock (_audioLock)
+            {
+                session = _session;
+                captureRequested = _captureRequested;
+                started = _started;
+            }
+
+            if (captureRequested && session is not null)
+            {
+                try
+                {
+                    if (started)
+                        session.Capture.StopRecording();
+                    await session.StoppedSignal.Task.WaitAsync(StopTimeout).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    InvalidateAndDisposeInBackground(session);
+                }
+            }
+
+            lock (_audioLock)
+            {
+                _captureRequested = false;
+                _started = false;
+            }
+
+            return GetSnapshot(startByte, endByte);
         }
         finally
         {
-            _input.RecordingStopped -= stoppedHandler;
-            _started = false;
+            _lifecycleGate.Release();
         }
+    }
 
-        return GetSnapshot(startByte, endByte);
+    private static async Task DisposeSessionSafelyAsync(CaptureSession session)
+    {
+        try { await Task.Run(session.Dispose).ConfigureAwait(false); }
+        catch { }
     }
 
     public AudioCaptureSnapshot GetSnapshot(long startByte = 0, long? endByte = null)
     {
         lock (_audioLock)
         {
-            var format = _input?.WaveFormat ?? new WaveFormat(16_000, 16, 1);
+            var format = _lastFormat ?? new WaveFormat(16_000, 16, 1);
             var totalLength = _audio.Length;
             var start = Math.Clamp(startByte, 0, totalLength);
             var end = Math.Clamp(endByte ?? totalLength, start, totalLength);
@@ -445,6 +986,66 @@ public sealed class AudioCapture : IDisposable
         return pcm;
     }
 
+    private void ThrowIfDisposed()
+    {
+        if (_disposed)
+            throw new ObjectDisposedException(nameof(AudioCapture));
+    }
+
+    private enum RecoveryOutcome
+    {
+        Finished,
+        StartedAnotherEndpoint
+    }
+
+    private sealed class CaptureSession(
+        string deviceId,
+        string deviceName,
+        MMDevice device,
+        WasapiCapture capture,
+        EventHandler<WaveInEventArgs> dataHandler,
+        EventHandler<StoppedEventArgs> stoppedHandler) : IDisposable
+    {
+        private int _disposed;
+        private int _handlersDetached;
+
+        public string DeviceId { get; } = deviceId;
+        public string DeviceName { get; } = deviceName;
+        public MMDevice Device { get; } = device;
+        public WasapiCapture Capture { get; } = capture;
+        public EventHandler<WaveInEventArgs> DataHandler { get; } = dataHandler;
+        public EventHandler<StoppedEventArgs> StoppedHandler { get; } = stoppedHandler;
+        public TaskCompletionSource<StoppedEventArgs> StoppedSignal { get; private set; } = NewStoppedSignal();
+
+        public void ResetStoppedSignal() => StoppedSignal = NewStoppedSignal();
+
+        public void DetachHandlers()
+        {
+            if (Interlocked.Exchange(ref _handlersDetached, 1) != 0)
+                return;
+            Capture.DataAvailable -= DataHandler;
+            Capture.RecordingStopped -= StoppedHandler;
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            try
+            {
+                Capture.Dispose();
+            }
+            finally
+            {
+                DetachHandlers();
+                Device.Dispose();
+            }
+        }
+
+        private static TaskCompletionSource<StoppedEventArgs> NewStoppedSignal()
+            => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     private sealed class MonoDownmixSampleProvider(ISampleProvider source) : ISampleProvider
     {
         private readonly int _channels = source.WaveFormat.Channels;
@@ -469,5 +1070,35 @@ public sealed class AudioCapture : IDisposable
         }
     }
 
-    public void Dispose() => _input?.Dispose();
+    public void Dispose()
+    {
+        _lifecycleGate.Wait();
+        try
+        {
+            if (_disposed)
+                return;
+
+            CancelRecoveryMonitor();
+            CaptureSession? session;
+            lock (_audioLock)
+            {
+                _disposed = true;
+                _captureRequested = false;
+                _started = false;
+                _captureGeneration++;
+                session = _session;
+            }
+
+            session?.Dispose();
+            lock (_audioLock)
+            {
+                if (ReferenceEquals(_session, session))
+                    _session = null;
+            }
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
 }

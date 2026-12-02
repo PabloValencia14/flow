@@ -7,8 +7,10 @@ use std::{collections::{HashMap,HashSet},time::Duration};
 
 pub const GROQ_WHISPER:&str="whisper-large-v3";
 pub const GROQ_CORRECTION:&str="openai/gpt-oss-20b";
+pub const OPENROUTER_DEFAULT:&str="openrouter/free";
 pub const OLLAMA_DEFAULT:&str="qwen3:4b-instruct";
 const GROQ_BASE:&str="https://api.groq.com/openai/v1";
+const OPENROUTER_BASE:&str="https://openrouter.ai/api/v1";
 const OLLAMA_BASE:&str="http://127.0.0.1:11434";
 #[derive(Debug,thiserror::Error)]
 pub enum EngineError{
@@ -117,6 +119,43 @@ fn apply_segment_corrections(original:&[MeetingSegmentRequest],candidate:&str)->
     let ids:HashSet<_>=original.iter().map(|s|s.segment_id.as_str()).collect();
     if ids.len()!=original.len()||!ids.iter().all(|id|map.contains_key(*id)){return Err(EngineError::InvalidResponse)}
     Ok(original.iter().cloned().map(|mut s|{s.text=map.remove(&s.segment_id).expect("validated ID");s}).collect())
+}
+fn valid_openrouter_model(model:&str)->bool{
+    let model=model.trim();
+    if model == OPENROUTER_DEFAULT { return true; }
+    let Some(slug) = model.strip_suffix(":free") else { return false; };
+    let mut parts=slug.split('/');
+    let (Some(provider),Some(name),None)=(parts.next(),parts.next(),parts.next()) else{return false};
+    !provider.is_empty()
+        && !name.is_empty()
+        && model.len()<=160
+        && slug.bytes().all(|b|b.is_ascii_alphanumeric()||b"/._-".contains(&b))
+}
+pub struct OpenRouter{http:Client,key:String,model:String}
+impl OpenRouter{
+    pub fn new(key:String,model:&str)->Result<Self,EngineError>{
+        if key.trim().is_empty(){return Err(EngineError::MissingCredential)}
+        let model=model.trim();
+        if !valid_openrouter_model(model){return Err(EngineError::InvalidModel)}
+        Ok(Self{
+            http:Client::builder()
+                .user_agent("Flow.Rust/0.1")
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(12))
+                .build()?,
+            key,
+            model:model.to_owned(),
+        })
+    }
+    pub async fn correct(&self,text:&str,c:&CorrectionContext)->Result<Option<String>,EngineError>{
+        if text.trim().is_empty(){return Ok(Some(text.to_owned()))}
+        let v=response(self.http.post(format!("{OPENROUTER_BASE}/chat/completions"))
+            .bearer_auth(&self.key)
+            .json(&json!({"model":self.model,"temperature":0.0,"max_tokens":2048,"messages":messages(text,c)}))
+            .send().await?).await?;
+        let candidate=content(&v)?;
+        Ok(dictation::try_accept_model_correction(text,candidate,&c.options))
+    }
 }
 pub struct Ollama{http:Client}
 impl Ollama{

@@ -1,7 +1,7 @@
 use super::Options;
 use flow_store::sync::HubClient;
 use flow_core::protocol::{DeviceRequest,SyncPushRequest,MeetingRequest};
-use flow_core::{engines::{Groq,Ollama,CorrectionContext,EngineError},protocol::MeetingSegmentRequest};
+use flow_core::{engines::{Groq,OpenRouter,Ollama,CorrectionContext,EngineError,OPENROUTER_DEFAULT},protocol::MeetingSegmentRequest};
 use serde::Deserialize;
 use serde_json::{json,Value};
 use std::sync::{OnceLock,atomic::{AtomicBool,Ordering}};
@@ -51,6 +51,10 @@ async fn run(req:EngineRequest,audio:Vec<u8>)->Result<Value,EngineError>{
         "groq_correct"=>Ok(json!(Groq::new(req.api_key)?.correct(&req.text,&context).await?)),
         "groq_summary"=>Ok(json!(Groq::new(req.api_key)?.analyze_meeting(&req.text).await?)),
         "groq_segments"=>Ok(json!(Groq::new(req.api_key)?.correct_segments(&req.segments).await?)),
+        "openrouter_correct"=>{
+            let model=if req.model.trim().is_empty(){OPENROUTER_DEFAULT}else{req.model.as_str()};
+            Ok(json!(OpenRouter::new(req.api_key,model)?.correct(&req.text,&context).await?))
+        },
         "ollama_correct"=>Ok(json!(Ollama::new()?.correct(&req.text,&req.model,&context).await?)),
         "ollama_models"=>Ok(json!(Ollama::new()?.models().await?)),
         _=>Err(EngineError::InvalidResponse)

@@ -45,11 +45,15 @@ Consulta la documentación específica de [Flow.Windows](Flow.Windows/README.md)
 
 ## Instalación rápida en Windows
 
-El repositorio incluye un instalador autocontenido para Windows x64. No hace falta instalar .NET en el ordenador de destino.
+El artefacto `flow-windows-rust-installer` del workflow **Native bridge checks**
+contiene el instalador autocontenido para Windows x64. No hace falta instalar
+.NET en el ordenador de destino. Descomprime el artefacto y el ZIP del
+instalador y ejecuta `install-flow.bat`.
+
+Para instalar desde una copia del código, genera antes el paquete:
 
 ```powershell
-git clone https://github.com/PabloValencia14/flow.git
-cd flow
+.\installer\Build-FlowInstaller.ps1 -Clean
 .\install-flow.bat
 ```
 
@@ -61,8 +65,6 @@ El instalador:
 4. Ofrece guardar una clave de Groq, que se puede omitir si se van a usar los modelos locales.
 
 La clave se guarda en el Administrador de credenciales de Windows con el destino `Flow/GroqApiKey`. No se almacena en SQLite, en archivos de texto, en los argumentos del proceso ni en el repositorio.
-
-También se puede descargar directamente el [instalador autocontenido](installer/release/Flow-Windows-Installer.zip).
 
 ## Sincronización entre dispositivos
 
@@ -89,7 +91,8 @@ Para regenerar el instalador autocontenido:
 .\installer\Build-FlowInstaller.ps1 -Clean
 ```
 
-El resultado se genera en `installer/release`. El ZIP incluido en el repositorio permite instalar Flow en otro equipo sin disponer del SDK.
+El resultado se genera en `installer/release`. Puedes copiar el ZIP a otro
+equipo e instalar Flow sin disponer allí del SDK.
 
 ### Android
 

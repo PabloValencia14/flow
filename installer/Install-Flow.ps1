@@ -20,6 +20,11 @@ function Resolve-TailscaleExecutable {
     ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
 
+function Test-NativePayload([string]$Directory) {
+    (Test-Path -LiteralPath (Join-Path $Directory 'Flow.Windows.exe') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $Directory 'flow_native.dll') -PathType Leaf)
+}
+
 function Get-PayloadDirectory {
     # Prefer the reproducible release archive. A locally ignored payload can
     # be left over from an older build and must never silently win here.
@@ -30,11 +35,11 @@ function Get-PayloadDirectory {
         try {
             Expand-Archive -LiteralPath $archive -DestinationPath $archiveRoot -Force
             $archivePayload = Join-Path $archiveRoot 'payload'
-            if (Test-Path -LiteralPath (Join-Path $archivePayload 'Flow.Windows.exe')) {
+            if (Test-NativePayload $archivePayload) {
                 $script:flowInstallerTemporaryRoot = $archiveRoot
                 return $archivePayload
             }
-            throw 'El ZIP no contiene un payload válido de Flow.Windows.'
+            throw 'El ZIP no contiene Flow.Windows con la DLL Rust. Genera un ZIP nuevo con installer\Build-FlowInstaller.ps1.'
         }
         catch {
             Remove-Item -LiteralPath $archiveRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -43,30 +48,11 @@ function Get-PayloadDirectory {
     }
 
     $bundledPayload = Join-Path $installerRoot 'payload'
-    if (Test-Path -LiteralPath (Join-Path $bundledPayload 'Flow.Windows.exe')) {
+    if (Test-NativePayload $bundledPayload) {
         return $bundledPayload
     }
 
-    $project = Join-Path $installerRoot '..\Flow.Windows\Flow.Windows.csproj'
-    if (-not (Test-Path -LiteralPath $project)) {
-        throw 'No se encontró el payload autocontenido ni el proyecto Flow.Windows.'
-    }
-
-    $dotnet = Get-Command dotnet.exe -ErrorAction SilentlyContinue
-    if ($null -eq $dotnet) {
-        throw 'Este paquete no contiene payload autocontenido y el equipo no tiene .NET SDK. Ejecuta Build-FlowInstaller.ps1 en el equipo de desarrollo y distribuye el ZIP generado.'
-    }
-
-    $temporaryPayload = Join-Path ([IO.Path]::GetTempPath()) ('FlowInstaller-' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Force -Path $temporaryPayload | Out-Null
-    $script:flowInstallerTemporaryRoot = $temporaryPayload
-    Write-Host 'No se encontró un payload empaquetado; publicando Flow de forma autocontenida…' -ForegroundColor Yellow
-    & $dotnet.Source publish $project -c Release -r win-x64 --self-contained true -o $temporaryPayload --nologo | Out-Host
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $temporaryPayload 'Flow.Windows.exe'))) {
-        throw 'No se pudo generar el ejecutable autocontenido de Flow.'
-    }
-    Copy-Item -LiteralPath (Join-Path $installerRoot '..\Flow.Windows\FlowLogo.ico') -Destination $temporaryPayload -Force
-    return $temporaryPayload
+    throw 'Falta el paquete Windows con Rust. Genera el ZIP con installer\Build-FlowInstaller.ps1 o descarga el artefacto flow-windows-rust-installer de GitHub Actions.'
 }
 
 function Stop-InstalledFlow {

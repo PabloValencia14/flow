@@ -19,10 +19,8 @@ installer/payload/
 **/knowledge-local/
 FlowHub/appsettings.json
 
-# El ZIP autocontenido sí se conserva para instalaciones desde un clon;
-# la carpeta expandida de build no se versiona.
+# Paquetes generados localmente y publicados como artefactos de CI.
 installer/release/*
-!installer/release/Flow-Windows-Installer.zip
 
 # Archivos temporales del desarrollo
 *.user

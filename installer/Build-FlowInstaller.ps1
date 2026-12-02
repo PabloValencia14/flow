@@ -34,7 +34,7 @@ $cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue
 if ($null -eq $cargo) { throw 'Se necesita Rust y LLVM para compilar flow_native con Whisper local.' }
 Push-Location (Join-Path $installerRoot '..')
 try {
-    & $cargo.Source build -p flow-native --release --features local-whisper | Out-Host
+    & $cargo.Source +stable-x86_64-pc-windows-msvc build --locked -p flow-native --release --features local-whisper | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Falló la compilación de flow_native.' }
 } finally { Pop-Location }
 

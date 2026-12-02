@@ -31,6 +31,7 @@ public sealed class FlowClient : IAsyncDisposable
     private readonly AudioCapture _audio;
     private readonly GroqTranscriber _transcriber = new(new HttpClient());
     private readonly GroqContextCorrector _contextCorrector = new(new HttpClient());
+    private readonly OpenRouterContextCorrector _openRouterCorrector = new();
     private readonly LocalOllamaCorrector _localCorrector = new();
     private readonly GroqMeetingAnalyzer _meetingAnalyzer = new(new HttpClient());
     private readonly ClipboardDelivery _delivery = new();
@@ -82,6 +83,11 @@ public sealed class FlowClient : IAsyncDisposable
     public string ActiveTranscriptPreviewMode => _activePreviewMode;
 
     public event Action<string>? TranscriptPreviewChanged;
+    public event Action<string>? CaptureStatusChanged
+    {
+        add => _audio.CaptureStatusChanged += value;
+        remove => _audio.CaptureStatusChanged -= value;
+    }
 
     public Task<List<MeetingHistoryItem>> GetMeetingsAsync() => _outbox.GetMeetingsAsync();
 
@@ -120,12 +126,16 @@ public sealed class FlowClient : IAsyncDisposable
             StringComparison.OrdinalIgnoreCase)
             ? "block"
             : "word";
-        _activeCorrectionProvider = await _outbox.GetSettingAsync(FlowSettingKeys.CorrectionProvider, "groq") == "ollama"
-            ? "ollama"
-            : "groq";
-        _activeCorrectionModel = _activeCorrectionProvider == "ollama"
-            ? await _outbox.GetSettingAsync(FlowSettingKeys.OllamaModel, LocalOllamaCorrector.DefaultModel) ?? LocalOllamaCorrector.DefaultModel
-            : GroqContextCorrector.Model;
+        _activeCorrectionProvider = OpenRouterContextCorrector.ResolveProvider(
+            await _outbox.GetSettingAsync(FlowSettingKeys.CorrectionProvider));
+        _activeCorrectionModel = _activeCorrectionProvider switch
+        {
+            "ollama" => await _outbox.GetSettingAsync(FlowSettingKeys.OllamaModel, LocalOllamaCorrector.DefaultModel)
+                        ?? LocalOllamaCorrector.DefaultModel,
+            "openrouter" => OpenRouterContextCorrector.ResolveModel(
+                await _outbox.GetSettingAsync(FlowSettingKeys.OpenRouterModel)),
+            _ => GroqContextCorrector.Model
+        };
         _activeCorrectionContext = await BuildCorrectionContextAsync();
 
         if (_activeTranscriptionProvider == "whisper" && !LocalWhisperTranscriber.IsModelInstalled(_activeTranscriptionModel))
@@ -176,7 +186,7 @@ public sealed class FlowClient : IAsyncDisposable
             if (_activeTranscriptionProvider == "whisper")
             {
                 _localPreviewCancellation?.Cancel();
-                var snapshot = await _audio.StopAsSnapshotAsync(0, 0);
+                var snapshot = await _audio.StopAsSnapshotAsync();
                 if (_localPreviewTask is not null)
                 {
                     try { await _localPreviewTask; }
@@ -184,11 +194,19 @@ public sealed class FlowClient : IAsyncDisposable
                 }
                 if (snapshot.TotalLengthBytes < 1_100)
                 {
-                    _status("No se ha capturado audio suficiente.");
+                    _status($"«{_audio.InputDeviceName}» no entregó audio suficiente. Prueba otro micrófono en Ajustes.");
                     return null;
                 }
-                text = await TranscribeFinalLocalAsync(snapshot, CancellationToken.None);
-                _activeTranscriptionModel = $"whisper.net/{_localWhisperSession?.Model ?? _activeTranscriptionModel}";
+                try
+                {
+                    text = await TranscribeFinalLocalAsync(snapshot, CancellationToken.None);
+                }
+                catch (InvalidOperationException) when (!string.IsNullOrWhiteSpace(_localRawTranscript))
+                {
+                    text = DictationTextProcessor.RemoveAsrArtifacts(_localRawTranscript);
+                    _status("La transcripción final falló. Se recuperó el texto de la vista previa.");
+                }
+                _activeTranscriptionModel = _localWhisperSession?.ModelIdentifier ?? _activeTranscriptionModel;
             }
             else
             {
@@ -202,7 +220,7 @@ public sealed class FlowClient : IAsyncDisposable
                 if (wav.Length < 1_100)
                 {
                     LogDiagnostic($"finish provider=groq skipped=short_wav bytes={wav.Length}");
-                    _status("No se ha capturado audio suficiente.");
+                    _status($"«{_audio.InputDeviceName}» no entregó audio suficiente. Prueba otro micrófono en Ajustes.");
                     return null;
                 }
                 var previewFallback = DictationTextProcessor.RemoveAsrArtifacts(_localRawTranscript);
@@ -223,12 +241,16 @@ public sealed class FlowClient : IAsyncDisposable
                 return null;
             }
 
-            _status(_activeCorrectionProvider == "ollama"
-                ? "Corrigiendo en el equipo con Ollama…"
-                : "Entendiendo el contexto y corrigiendo el dictado…");
+            _status(_activeCorrectionProvider switch
+            {
+                "ollama" => "Corrigiendo en el equipo con Ollama…",
+                "openrouter" => "Corrigiendo el dictado con OpenRouter…",
+                _ => "Entendiendo el contexto y corrigiendo el dictado…"
+            });
             var correctionOptions = _activeCorrectionContext?.Options ?? await _outbox.GetCorrectionOptionsAsync();
             var correctionInput = DictationTextProcessor.PrepareForCorrection(text, correctionOptions);
             string? correctedText = null;
+            string? correctionNotice = null;
             if (_activeCorrectionProvider == "ollama")
             {
                 try
@@ -244,6 +266,13 @@ public sealed class FlowClient : IAsyncDisposable
                         ? $"Falta el modelo Ollama «{_activeCorrectionModel}» (descárgalo en Ajustes); se insertará la transcripción sin corregir."
                         : "Ollama no está disponible; se insertará la transcripción local sin corregir.");
                 }
+            }
+            else if (_activeCorrectionProvider == "openrouter")
+            {
+                (correctedText, correctionNotice) = await _openRouterCorrector.TryCorrectAsync(
+                    correctionInput, _activeCorrectionContext, _activeCorrectionModel, CancellationToken.None);
+                if (correctedText is not null)
+                    _activeCorrectionModel = $"openrouter:{_activeCorrectionModel}";
             }
             else
             {
@@ -289,7 +318,9 @@ public sealed class FlowClient : IAsyncDisposable
             {
                 await _delivery.PasteAsync(finalText, _pasteTargetWindow);
                 SoundManager.PlayPaste();
-                _status("Texto insertado y guardado en la memoria local.");
+                _status(correctionNotice is null
+                    ? "Texto insertado y guardado en la memoria local."
+                    : $"Texto insertado y guardado. {correctionNotice}");
             }
             catch (Exception pasteError)
             {
@@ -752,12 +783,13 @@ public sealed class FlowClient : IAsyncDisposable
     public async Task<SyncSummary> SyncPendingAsync()
     {
         if (!await _syncLock.WaitAsync(0)) return SyncSummary.NotRun;
+        var uploaded = 0;
+        var pulledCount = 0;
         try
         {
-            var server = await GetSyncServerUrlAsync();
+            var server = (await GetSyncServerUrlAsync())?.Trim();
             if (string.IsNullOrWhiteSpace(server)) return SyncSummary.NotConfigured;
-            if (!Uri.TryCreate(server, UriKind.Absolute, out var serverUri) ||
-                serverUri.Scheme is not ("http" or "https"))
+            if (!IsValidFlowHubBaseUrl(server))
             {
                 _status("URL de FlowHub no válida.");
                 return new SyncSummary(0, 0, "URL no válida");
@@ -771,7 +803,6 @@ public sealed class FlowClient : IAsyncDisposable
                 return new SyncSummary(0, 0, "Registro rechazado");
             }
 
-            var uploaded = 0;
             var pending = await _outbox.PendingAsync();
             var pendingMeetingIds = pending.Where(item => item.Entity.Equals("meetings", StringComparison.OrdinalIgnoreCase))
                 .Select(item => item.EntityId).ToHashSet(StringComparer.Ordinal);
@@ -820,14 +851,15 @@ public sealed class FlowClient : IAsyncDisposable
             // Primero se publica el registro y después el binario: el endpoint
             // de audio exige que exista la reunión en FlowHub. La marca local
             // solo pasa a sincronizada cuando ambos recursos están confirmados.
+            var syncErrors = new List<string>();
             foreach (var meeting in (await _outbox.GetMeetingsWithAudioAsync(50))
                 .Where(item => pendingMeetingIds.Contains(item.Id) || !item.IsSynced))
             {
                 var audio = await UploadMeetingAudioAsync(server, meeting, token);
                 if (audio is not null)
                 {
-                    _status("No se pudo sincronizar el audio de una reunión; se conserva en la cola local.");
-                    return new SyncSummary(uploaded, 0, audio);
+                    syncErrors.Add($"Audio de «{meeting.Title}»: {audio}");
+                    continue;
                 }
                 await _outbox.MarkMeetingSyncedAsync(meeting.Id);
             }
@@ -838,11 +870,26 @@ public sealed class FlowClient : IAsyncDisposable
                     await _outbox.MarkMeetingSyncedAsync(meetingId);
             }
 
-            var pulled = await PullAsync(server, token);
-            if (pulled.Error is not null)
+            (int Count, long ServerSequence, string? Error) pulled;
+            try
             {
-                _status("Envío completado; recepción pendiente.");
-                return new SyncSummary(uploaded, pulled.Count, pulled.Error);
+                pulled = await PullAsync(server, token);
+            }
+            catch (Exception error)
+            {
+                pulled = (0, 0, error.Message);
+            }
+            pulledCount = pulled.Count;
+            if (pulled.Error is not null)
+                syncErrors.Add($"Recepción pendiente: {pulled.Error}");
+
+            if (syncErrors.Count > 0)
+            {
+                var firstError = syncErrors[0];
+                if (syncErrors.Count > 1)
+                    firstError += $" (y {syncErrors.Count - 1} error(es) más)";
+                _status($"Sincronización parcial: {firstError}");
+                return new SyncSummary(uploaded, pulled.Count, string.Join(Environment.NewLine, syncErrors));
             }
             _status(uploaded > 0 || pulled.Count > 0
                 ? "Flow sincronizado entre dispositivos."
@@ -852,12 +899,12 @@ public sealed class FlowClient : IAsyncDisposable
         catch (HttpRequestException error)
         {
             _status("FlowHub no disponible; el dictado sigue guardado localmente.");
-            return new SyncSummary(0, 0, error.Message);
+            return new SyncSummary(uploaded, pulledCount, error.Message);
         }
         catch (Exception error)
         {
             _status("No se pudo completar la sincronización.");
-            return new SyncSummary(0, 0, error.Message);
+            return new SyncSummary(uploaded, pulledCount, error.Message);
         }
         finally { _syncLock.Release(); }
     }
@@ -872,8 +919,8 @@ public sealed class FlowClient : IAsyncDisposable
         var normalized = serverUrl?.Trim();
         if (string.IsNullOrWhiteSpace(normalized))
             await _outbox.RemoveSettingAsync(ServerUrlSetting);
-        else if (!Uri.TryCreate(normalized, UriKind.Absolute, out var parsed) || parsed.Scheme is not ("http" or "https"))
-            throw new ArgumentException("La URL de FlowHub debe ser una URL HTTP o HTTPS válida.", nameof(serverUrl));
+        else if (!IsValidFlowHubBaseUrl(normalized))
+            throw new ArgumentException("La URL de FlowHub debe usar HTTPS o HTTP local/Tailscale, sin credenciales, consulta ni fragmento.", nameof(serverUrl));
         else
             await _outbox.SetSettingAsync(ServerUrlSetting, normalized.TrimEnd('/'));
 
@@ -882,6 +929,33 @@ public sealed class FlowClient : IAsyncDisposable
             return;
         if (!string.IsNullOrWhiteSpace(normalizedToken))
             CredentialStore.Write("Flow/FlowHubAppToken", normalizedToken);
+    }
+
+    private static bool IsValidFlowHubBaseUrl(string? value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment) ||
+            uri.OriginalString.Contains('?') ||
+            uri.OriginalString.Contains('#'))
+            return false;
+
+        if (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var host = uri.Host;
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.Equals("127.0.0.1", StringComparison.Ordinal) ||
+            host.Equals("[::1]", StringComparison.Ordinal))
+            return true;
+
+        if (!System.Net.IPAddress.TryParse(host, out var address))
+            return false;
+        var octets = address.GetAddressBytes();
+        return octets.Length == 4 && octets[0] == 100 && octets[1] is >= 64 and <= 127;
     }
 
     private async Task<bool> RegisterDeviceAsync(string server, string? token)

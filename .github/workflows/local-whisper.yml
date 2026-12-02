@@ -2,9 +2,9 @@ name: Local Whisper checks
 on:
   push:
     branches: [migration/rust]
-    paths: ['crates/flow-core/**', 'Cargo.toml', '.github/workflows/local-whisper.yml']
+    paths: ['crates/flow-core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/local-whisper.yml']
   pull_request:
-    paths: ['crates/flow-core/**', 'Cargo.toml', '.github/workflows/local-whisper.yml']
+    paths: ['crates/flow-core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/local-whisper.yml']
 permissions:
   contents: read
 jobs:
@@ -14,4 +14,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake clang libclang-dev
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable test -p flow-core --features local-whisper
+      - run: cargo +stable test --locked -p flow-core --features local-whisper

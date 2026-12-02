@@ -16,7 +16,7 @@ Rama: migration/rust. PR #3. No sustituir todavía la versión estable.
     cargo test -p flow-native --features local-whisper
     cargo build -p flow-native --release --features local-whisper
 
-Windows: ejecutar installer/Build-FlowInstaller.ps1 para generar ZIP autocontenido .NET + DLL Rust. El workflow Native bridge checks publica ZIP de pruebas, DLL y APK debug. Requiere Rust, .NET SDK 9, compilador C/C++/CMake y libclang para Whisper. El ZIP histórico del repositorio no se ha reemplazado.
+Windows: ejecutar installer/Build-FlowInstaller.ps1 para generar ZIP autocontenido .NET + DLL Rust. El workflow Native bridge checks publica ZIP de pruebas, DLL y APK debug. Requiere el toolchain Rust MSVC x64, .NET SDK 9, compilador C/C++/CMake y libclang para Whisper. El instalador comprueba que el paquete contiene la DLL Rust antes de sustituir la aplicación.
 Android: cargo-ndk con SDK 35, NDK 27.2 y JDK 17; ver workflow Native bridge checks. El APK debug no sustituye un APK firmado con otra clave.
 
 Servidor: FlowHub/install-flowhub-rust-service.ps1 instala una instancia aislada, por defecto C:\FlowHubRust, servicio FlowHubRust y puerto 8791. No modifica FlowHub original. Las variables FLOW_HUB_* y la base SQLite v1 mantienen compatibilidad; no reutilizar datos reales sin copia de seguridad y pruebas. El workflow FlowHub compatibility prueba .NET → Rust → .NET con SQLite temporal, idempotencia, autorización, audio y rangos, además de arranque/parada de servicio en Windows.
@@ -24,7 +24,7 @@ Servidor: FlowHub/install-flowhub-rust-service.ps1 instala una instancia aislada
 ## Decisiones y límites
 
 - Windows aún conserva la interfaz WPF, integración Win32, captura real NAudio, atajos, burbuja, portapapeles, credenciales, descarga de modelos y partes de la orquestación en C#. Android conserva Compose, permisos, grabación, servicios, accesibilidad, Keystore y partes de la orquestación en Kotlin. No existe todavía frontend Tauri ni reemplazo integral de C#/Kotlin.
-- El transporte Rust exige HTTPS salvo loopback y direcciones IPv4 de Tailscale 100.64.0.0/10; otras URL HTTP antes admitidas pueden requerir cambios.
+- El transporte Rust exige HTTPS salvo loopback y direcciones IPv4 de Tailscale 100.64.0.0/10. Las URL pueden incluir el prefijo de un proxy inverso. Las credenciales van en el almacén del sistema, fuera de la URL.
 - Las exportaciones de archivos de reunión no son atómicas con SQLite. Puede haber archivos huérfanos después de borrados/interrupciones; falta un mantenimiento seguro.
 - Las pruebas de CI no sustituyen el uso real en MSI/tableta/móvil, la latencia de captura/transcripción con modelos descargados, la revisión visual o la compatibilidad con una copia real de datos del usuario.
 - No se ha hecho merge, release ni despliegue. Mantener el PR en borrador hasta validar el último commit y todos los criterios de acceptance.md.
@@ -40,4 +40,4 @@ Windows: análisis de energía en Rust por FFI binaria, conversión y remuestreo
 
 ## Comprobaciones de integración obligatorias
 
-El workflow Native bridge checks verifica el núcleo real (FLOW_REQUIRE_RUST=1 en Windows) y ejecuta NativeBridgeTest en un emulador Android x86_64/API 35. Comprueba texto, motor sin credenciales, SQLite y WAV a través de JNI. Un build release Android sin las dos bibliotecas JNI falla. Usar Flow.Android/build-rust.ps1 para compilar localmente; no sustituir la APK firmada instalada con una debug sin comprobar la clave de firma. La falta de un audio local se trata como error de sincronización, no como una subida correcta.
+El workflow Native bridge checks verifica el núcleo real (FLOW_REQUIRE_RUST=1 en Windows) y ejecuta NativeBridgeTest en un emulador Android x86_64/API 35. Comprueba texto, motor sin credenciales, SQLite y WAV a través de JNI. Un build release Android sin las dos bibliotecas JNI falla. Usar Flow.Android/build-rust.ps1 para compilar localmente; no sustituir la APK firmada instalada con una debug sin comprobar la clave de firma. En Windows, si falta el audio de una reunión, el cliente la mantiene pendiente y sigue sincronizando los demás cambios.

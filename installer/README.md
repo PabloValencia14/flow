@@ -8,18 +8,21 @@ ordenador de destino no necesita tener instalado .NET ni el SDK.
 Desde la raíz del repositorio:
 
 ```powershell
-.\flow\installer\Build-FlowInstaller.ps1 -Clean
+.\installer\Build-FlowInstaller.ps1 -Clean
 ```
 
 El script genera:
 
-- `flow\installer\release\Flow-Windows-Installer\`, carpeta que se puede
+- `installer\release\Flow-Windows-Installer\`, carpeta que se puede
   copiar a otro ordenador.
-- `flow\installer\release\Flow-Windows-Installer.zip`, paquete distribuible.
+- `installer\release\Flow-Windows-Installer.zip`, paquete distribuible.
 
-Al clonar el repositorio también se puede ejecutar directamente
-`flow\installer\install-flow.bat`: el instalador usa el ZIP incluido en
-`flow\installer\release` y no necesita regenerar el payload.
+Para compilar se requiere .NET SDK 9, Rust estable con el destino MSVC x64
+(`rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal`),
+CMake, las herramientas de compilación de C++ y LLVM para Whisper. Una vez
+generado el ZIP local, también puedes ejecutar `.\install-flow.bat` desde
+la raíz. GitHub Actions publica el mismo paquete como artefacto
+`flow-windows-rust-installer` del workflow **Native bridge checks**.
 
 ## Instalar en otro Windows
 

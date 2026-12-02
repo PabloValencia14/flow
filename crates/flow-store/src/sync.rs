@@ -9,8 +9,8 @@ use serde::Serialize;
 pub struct HubClient{http:Client,base:Url,token:Option<String>}
 impl HubClient{
     pub fn new(base:&str,token:Option<String>)->Result<Self>{
-        let base=Url::parse(base.trim())?;
-        if !base.username().is_empty()||base.password().is_some()||base.query().is_some()||base.fragment().is_some()||base.path()!="/" {bail!("FlowHub URL must contain only scheme, host and port")}
+        let mut base=Url::parse(base.trim())?;
+        if !base.username().is_empty()||base.password().is_some()||base.query().is_some()||base.fragment().is_some(){bail!("FlowHub URL must not contain credentials, a query or a fragment")}
         match base.scheme(){
             "https"=>{},
             "http"=>{
@@ -19,6 +19,9 @@ impl HubClient{
                 if host!="localhost"&&host!="127.0.0.1"&&host!="[::1]"&&!tailnet{bail!("plain HTTP is restricted to loopback or Tailscale addresses")}
             }
             _=>bail!("unsupported URL scheme")
+        }
+        if !base.path().ends_with('/') {
+            base.path_segments_mut().map_err(|_|anyhow::anyhow!("invalid base URL"))?.push("");
         }
         let http=Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(120)).build()?;
         Ok(Self{http,base,token:token.filter(|x|!x.trim().is_empty())})
@@ -92,8 +95,16 @@ mod tests{
     #[test]fn rejects_insecure_and_ambiguous_endpoints(){
         assert!(HubClient::new("http://192.168.1.1:8790",None).is_err());
         assert!(HubClient::new("http://100.64.0.10:8790",None).is_ok());
-        assert!(HubClient::new("https://example.com/other",None).is_err());
+        assert!(HubClient::new("https://example.com/flow?key=test",None).is_err());
         assert!(HubClient::new("https://user:pass@example.com",None).is_err());
         assert!(HubClient::new("http://127.0.0.1:8790",None).is_ok());
+    }
+
+    #[test]
+    fn preserves_the_reverse_proxy_path_for_api_and_audio() {
+        let hub = HubClient::new("https://example.com/services/flow", None).unwrap();
+        let request = hub.request(reqwest::Method::GET, "v1/devices").unwrap().build().unwrap();
+        assert_eq!(request.url().as_str(), "https://example.com/services/flow/v1/devices");
+        assert_eq!(hub.audio_url("a/b").unwrap().as_str(), "https://example.com/services/flow/v1/meetings/a%2Fb/audio");
     }
 }
