@@ -291,14 +291,14 @@ public sealed class AudioCapture : IDisposable
 
         _attemptedDeviceIds.Clear();
         _lastCaptureError = null;
-        _automaticCandidateDeviceIds = _automaticDevice
-            ? GetPreferredAutomaticCandidates()
-            : _requestedDeviceId is null ? [] : [_requestedDeviceId];
+        var activeDeviceIds = GetPreferredAutomaticCandidates();
+        _automaticDevice = UseAutomaticDevice(_requestedDeviceId, activeDeviceIds);
+        _automaticCandidateDeviceIds = _automaticDevice ? activeDeviceIds : [_requestedDeviceId!];
 
         if (_automaticDevice && _session is not null && _automaticCandidateDeviceIds.Count == 0)
             _automaticCandidateDeviceIds.Add(_session.DeviceId);
 
-        if (_automaticDevice && _session is not null && _automaticCandidateDeviceIds.Count > 0 &&
+        if (_session is not null && _automaticCandidateDeviceIds.Count > 0 &&
             !string.Equals(_session.DeviceId, _automaticCandidateDeviceIds[0], StringComparison.OrdinalIgnoreCase))
         {
             var staleSession = _session;
@@ -310,11 +310,7 @@ public sealed class AudioCapture : IDisposable
             staleSession.Dispose();
         }
 
-        var candidateIds = _automaticCandidateDeviceIds.ToList();
-        if (!_automaticDevice && _requestedDeviceId is not null)
-            candidateIds = [_requestedDeviceId];
-
-        foreach (var candidateId in candidateIds)
+        foreach (var candidateId in _automaticCandidateDeviceIds)
         {
             if (!TryStartDevice(candidateId, out var error))
             {
@@ -339,6 +335,10 @@ public sealed class AudioCapture : IDisposable
             : $"No se pudo iniciar el micrófono seleccionado «{_inputDeviceName}».{detail}";
         throw new InvalidOperationException(message);
     }
+
+    internal static bool UseAutomaticDevice(string? requestedDeviceId, IReadOnlyList<string> activeDeviceIds)
+        => requestedDeviceId is null ||
+            (activeDeviceIds.Count > 0 && !activeDeviceIds.Contains(requestedDeviceId, StringComparer.OrdinalIgnoreCase));
 
     private bool TryStartDevice(string deviceId, out Exception? error)
     {

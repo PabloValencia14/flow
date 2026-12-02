@@ -165,6 +165,13 @@ try
     var rawSamples = new short[] { 1000, 2000, 3000, 4000, 5000, 6000 };
     var rawBytes = new byte[rawSamples.Length * 2];
     Buffer.BlockCopy(rawSamples, 0, rawBytes, 0, rawBytes.Length);
+    Check(AudioCapture.UseAutomaticDevice("saved", ["default"]),
+        "Un micrófono guardado que ya no está activo permite usar el predeterminado");
+    Check(!AudioCapture.UseAutomaticDevice("saved", ["default", "SAVED"]),
+        "El micrófono guardado vuelve a tener prioridad al reconectarlo");
+    Check(!AudioCapture.UseAutomaticDevice("saved", []),
+        "Una enumeración vacía permite intentar abrir el micrófono guardado");
+
     var snapshot = new AudioCaptureSnapshot(rawBytes, new NAudio.Wave.WaveFormat(16000, 16, 1), rawBytes.Length, 0);
     var rangeWave = AudioCapture.ToWhisperWave(snapshot, 2, 10);
     using (var rangeReader = new NAudio.Wave.WaveFileReader(new MemoryStream(rangeWave)))
