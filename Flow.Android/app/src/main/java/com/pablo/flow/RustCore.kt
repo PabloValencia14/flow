@@ -42,6 +42,15 @@ internal object RustCore {
             .put("styleInstruction", context.styleInstruction ?: JSONObject.NULL)
     }
 
+    fun store(request: JSONObject): JSONObject? {
+        if (!available) return null
+        val raw = try { nativeCall(request.toString()) } catch (_: UnsatisfiedLinkError) { return null }
+        checkNotNull(raw) { "Flow Rust no devolvió respuesta." }
+        val response = JSONObject(raw)
+        check(response.optBoolean("ok")) { "La operación SQLite de Flow Rust no se pudo completar." }
+        return response
+    }
+
     fun options(options: DictationCorrectionOptions) = JSONObject().apply {
         put("removeFillers", options.removeFillers)
         put("removeRepetitions", options.removeRepetitions)

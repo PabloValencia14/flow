@@ -157,6 +157,7 @@ class FlowSyncClient(private val secureStore: SecureStore) {
             val code = connection.responseCode
             if (code !in 200..299) return PullResult.Failed("FlowHub devolvió HTTP $code")
             val array = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            localStore.applyRustEvents(array)?.let { return PullResult.Applied(array.length(), it) }
             var newest = after
             for (index in 0 until array.length()) {
                 val event = array.getJSONObject(index)

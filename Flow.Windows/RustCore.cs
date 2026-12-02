@@ -22,7 +22,7 @@ internal static class RustCore
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static bool _unavailable;
 
-    public static bool TryInvoke<T>(object request, out T result)
+    public static bool TryInvoke<T>(object request, out T result, bool strict = false)
     {
         result = default!;
         if (_unavailable) return false;
@@ -30,16 +30,16 @@ internal static class RustCore
         try
         {
             pointer = flow_call(JsonSerializer.Serialize(request, JsonOptions));
-            if (pointer == IntPtr.Zero) return false;
+            if (pointer == IntPtr.Zero) { if (strict) throw new InvalidOperationException("Flow Rust no devolvió respuesta."); return false; }
             using var response = JsonDocument.Parse(Marshal.PtrToStringUTF8(pointer) ?? "{}");
-            if (!response.RootElement.TryGetProperty("ok", out var ok) || !ok.GetBoolean()) return false;
+            if (!response.RootElement.TryGetProperty("ok", out var ok) || !ok.GetBoolean()) { if (strict) throw new InvalidOperationException("La operación Rust no se pudo completar."); return false; }
             result = response.RootElement.GetProperty("value").Deserialize<T>(JsonOptions)!;
             return true;
         }
         catch (DllNotFoundException) { _unavailable = true; return false; }
         catch (EntryPointNotFoundException) { _unavailable = true; return false; }
         catch (BadImageFormatException) { _unavailable = true; return false; }
-        catch (JsonException) { return false; }
+        catch (JsonException) { if (strict) throw; return false; }
         finally { if (pointer != IntPtr.Zero) flow_free(pointer); }
     }
 

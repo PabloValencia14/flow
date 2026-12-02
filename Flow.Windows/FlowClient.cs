@@ -266,11 +266,8 @@ public sealed class FlowClient : IAsyncDisposable
 
             var dictationId = Guid.NewGuid().ToString();
 
-            // 1. Persist locally first so history is never lost if pasting hits transient focus/clipboard lock.
-            await _outbox.SaveDictationAsync(dictationId, finalText, text, durationSeconds, _lastTargetAppName);
-
-            // 2. Enqueue for FlowHub sync
-            await _outbox.EnqueueAsync("dictations", dictationId, "create", new
+            // Persist the dictation and sync event in one Rust SQLite transaction.
+            var payload = new
             {
                 dictationId,
                 text = finalText,
@@ -281,7 +278,12 @@ public sealed class FlowClient : IAsyncDisposable
                 createdAt = DateTimeOffset.UtcNow,
                 transcriptionModel = _activeTranscriptionModel,
                 correctionModel = correctedText is null ? null : _activeCorrectionModel
-            });
+            };
+            if (!RustCore.TryInvoke<string>(new { operation = "store_write", database = _outbox.DatabasePath, layout = "windows", entity = "dictations", entityId = dictationId, mutation = "create", payload }, out _, strict: true))
+            {
+                await _outbox.SaveDictationAsync(dictationId, finalText, text, durationSeconds, _lastTargetAppName);
+                await _outbox.EnqueueAsync("dictations", dictationId, "create", payload);
+            }
 
             try
             {
@@ -898,6 +900,8 @@ public sealed class FlowClient : IAsyncDisposable
 
         using var document = JsonDocument.Parse(body);
         if (document.RootElement.ValueKind != JsonValueKind.Array) return (0, sequence, "Respuesta de pull no válida");
+        if (RustCore.TryInvoke<long>(new { operation = "store_apply", database = _outbox.DatabasePath, layout = "windows", events = document.RootElement }, out var rustSequence, strict: true))
+            return (document.RootElement.GetArrayLength(), rustSequence, null);
         var newest = sequence;
         var applied = 0;
         foreach (var item in document.RootElement.EnumerateArray())

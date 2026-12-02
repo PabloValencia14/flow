@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::{json,Value};
 use std::ffi::{CStr,CString,c_char};
 mod engine_bridge;
+mod store_bridge;
 #[derive(Deserialize,Default)]
 #[serde(default,rename_all="camelCase")]
 struct Options{remove_fillers:Option<bool>,remove_repetitions:Option<bool>,resolve_self_corrections:Option<bool>,format_text:Option<bool>}
@@ -24,7 +25,9 @@ struct Request{
     token_probability:Option<f64>,
 }
 fn dispatch(input:&str)->Result<Value,String>{
-    let req:Request=serde_json::from_str(input).map_err(|e|e.to_string())?;
+    let value:Value=serde_json::from_str(input).map_err(|e|e.to_string())?;
+    if value.get("operation").and_then(Value::as_str).is_some_and(|op|op.starts_with("store_")){return store_bridge::dispatch(value);}
+    let req:Request=serde_json::from_value(value).map_err(|e|e.to_string())?;
     let options=req.options.into();
     let confidence=AsrConfidence{no_speech_probability:req.no_speech_probability,avg_log_prob:req.avg_log_prob,compression_ratio:req.compression_ratio,token_probability:req.token_probability};
     Ok(match req.operation.as_str(){

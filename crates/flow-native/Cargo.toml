@@ -8,6 +8,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 flow-core = { path = "../flow-core" }
+flow-store = { path = "../flow-store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -15,3 +16,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "macros"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+
+[dev-dependencies]
+tempfile = "3"

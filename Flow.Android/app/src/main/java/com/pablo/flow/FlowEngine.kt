@@ -136,8 +136,7 @@ class FlowEngine(
                     transcriptionModel = GroqApi.TRANSCRIPTION_MODEL,
                     correctionModel = corrected?.let { GroqApi.CORRECTION_MODEL }
                 )
-                localStore.saveDictation(result, preferences.deviceId)
-                localStore.enqueue("dictations", result.id, "create", result.toJson(preferences.deviceId).toString())
+                localStore.saveAndEnqueueDictation(result, preferences.deviceId, result.toJson(preferences.deviceId))
                 listener.onResult(result)
 
                 state = FlowState.SYNCING

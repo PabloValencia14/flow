@@ -229,6 +229,7 @@ public sealed class LocalOutbox
     {
         var ids = eventIds.ToArray();
         if (ids.Length == 0) return;
+        if (RustCore.TryInvoke<int>(new { operation = "store_ack", database = DatabasePath, layout = "windows", ids }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var transaction = connection.BeginTransaction();
@@ -245,6 +246,7 @@ public sealed class LocalOutbox
 
     public async Task<long> GetServerSequenceAsync()
     {
+        if (RustCore.TryInvoke<long>(new { operation = "store_sequence", database = DatabasePath, layout = "windows" }, out var native, strict: true)) return native;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -571,6 +573,7 @@ public sealed class LocalOutbox
 
     public async Task DeleteDictationAsync(string id)
     {
+        if (RustCore.TryInvoke<string>(new { operation = "store_write", database = DatabasePath, layout = "windows", entity = "dictations", entityId = id, mutation = "delete", payload = new { id } }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -601,6 +604,7 @@ public sealed class LocalOutbox
 
     public async Task<FlowStatistics> GetStatisticsAsync()
     {
+        if (RustCore.TryInvoke<FlowStatistics>(new { operation = "store_stats", database = DatabasePath, layout = "windows" }, out var native, strict: true)) return native;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();

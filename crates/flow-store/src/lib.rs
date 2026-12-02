@@ -73,6 +73,7 @@ impl LocalStore{
     }
     // Advance the cursor only in the same transaction as the applied remote changes.
     pub fn apply_events(&mut self,events:&[SyncEvent])->Result<i64>{
+        if events.windows(2).any(|pair|pair[0].server_seq>=pair[1].server_seq){bail!("unordered sync events")}
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut seq=sequence(&tx)?;
         for e in events{

@@ -21,6 +21,24 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
         if (oldVersion < 4) addMeetingMetadataColumns(db)
     }
 
+    fun saveAndEnqueueDictation(result: DictationResult, deviceId: String, payload: JSONObject) {
+        val request = JSONObject().put("operation", "store_write").put("database", writableDatabase.path)
+            .put("layout", "android").put("entity", "dictations").put("entityId", result.id)
+            .put("mutation", "create").put("payload", payload)
+        if (RustCore.store(request) != null) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            saveDictation(result, deviceId)
+            enqueue("dictations", result.id, "create", payload.toString())
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun applyRustEvents(events: JSONArray): Long? =
+        RustCore.store(JSONObject().put("operation", "store_apply").put("database", writableDatabase.path)
+            .put("layout", "android").put("events", events))?.getLong("value")
+
     fun enqueue(entity: String, entityId: String, operation: String, payloadJson: String) {
         val values = ContentValues().apply {
             put("event_id", UUID.randomUUID().toString())
@@ -355,6 +373,8 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
 
     fun remove(eventIds: Collection<String>) {
         if (eventIds.isEmpty()) return
+        if (RustCore.store(JSONObject().put("operation", "store_ack").put("database", writableDatabase.path)
+                .put("layout", "android").put("ids", JSONArray(eventIds))) != null) return
         writableDatabase.beginTransaction()
         try {
             eventIds.forEach { writableDatabase.delete("sync_outbox", "event_id = ?", arrayOf(it)) }
