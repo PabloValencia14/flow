@@ -958,7 +958,7 @@ public sealed class LocalOutbox
             .Select(item => (item.Key, item.Value ?? string.Empty))
             .ToArray();
         if (values.Length == 0) return;
-        if (RustCore.TryInvoke<bool>(new { operation = "store_set_settings", database = DatabasePath, layout = "windows", payload = values.Select(item => new { key = item.Key, value = item.Value }).ToArray(), sync = true }, out _, strict: true)) return;
+        if (RustCore.TryInvoke<bool>(new { operation = "store_set_settings", database = DatabasePath, layout = "windows", payload = values.Select(item => new { key = item.Key, value = item.Item2 }).ToArray(), sync = true }, out _, strict: true)) return;
 
         await _settingsWriteLock.WaitAsync();
         try
