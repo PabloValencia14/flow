@@ -1,0 +1,48 @@
+name: Native bridge checks
+on:
+  push:
+    branches: [migration/rust]
+    paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', '.github/workflows/native-bridge.yml']
+  pull_request:
+    paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', '.github/workflows/native-bridge.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build -p flow-native --release
+      - run: dotnet run --project tests/Flow.Windows.Checks -c Release
+      - name: Confirm native library was copied
+        shell: pwsh
+        run: |
+          if (!(Get-ChildItem tests/Flow.Windows.Checks/bin -Recurse -Filter flow_native.dll)) { throw "Native library not copied" }
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "ndk;27.2.12479018"
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - run: cargo install cargo-ndk --locked
+      - name: Build JNI libraries
+        run: cargo ndk -t arm64-v8a -t x86_64 -o Flow.Android/app/src/main/jniLibs build -p flow-native --release
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+      - name: Build APK and lint
+        working-directory: Flow.Android
+        run: bash gradlew test assembleDebug lintDebug
+      - name: Verify native libraries included in APK
+        run: |
+          unzip -l Flow.Android/app/build/outputs/apk/debug/app-debug.apk | grep 'lib/arm64-v8a/libflow_native.so'
+          unzip -l Flow.Android/app/build/outputs/apk/debug/app-debug.apk | grep 'lib/x86_64/libflow_native.so'

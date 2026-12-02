@@ -24,4 +24,7 @@
     <Resource Include="FlowLogo.png" />
     <Resource Include="FlowLogo.ico" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('..\target\release\flow_native.dll')">
+    <Content Include="..\target\release\flow_native.dll" Link="flow_native.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -97,6 +97,7 @@ public static partial class DictationTextProcessor
         double? compressionRatio = null,
         double? tokenProbability = null)
     {
+        if (RustCore.TryInvoke<string>(new { operation = "asr", text = rawText ?? string.Empty, noSpeechProbability, avgLogProb, compressionRatio, tokenProbability }, out var native)) return native;
         if (string.IsNullOrWhiteSpace(rawText)) return string.Empty;
         var trimmed = rawText.Trim();
         if (BracketedStageNote.IsMatch(trimmed)) return string.Empty;
@@ -133,6 +134,7 @@ public static partial class DictationTextProcessor
         double? noSpeechProbability = null,
         double? avgLogProb = null)
     {
+        if (RustCore.TryInvoke<bool>(new { operation = "energy_confirmation", text = text ?? string.Empty, noSpeechProbability, avgLogProb }, out var native)) return native;
         if (noSpeechProbability >= 0.25 || avgLogProb < -0.55)
             return true;
         if (string.IsNullOrWhiteSpace(text))
@@ -190,6 +192,7 @@ public static partial class DictationTextProcessor
     /// </summary>
     public static string PrepareForCorrection(string text, DictationCorrectionOptions? options = null)
     {
+        if (RustCore.TryInvoke<string>(new { operation = "prepare", text, options = options ?? new DictationCorrectionOptions() }, out var native)) return native;
         if (string.IsNullOrWhiteSpace(text)) return string.Empty;
         options ??= new DictationCorrectionOptions();
         var prepared = text.Replace("\r\n", "\n").Replace('\r', '\n');
@@ -209,6 +212,7 @@ public static partial class DictationTextProcessor
     /// </summary>
     public static string CleanFinal(string text, DictationCorrectionOptions? options = null)
     {
+        if (RustCore.TryInvoke<string>(new { operation = "clean", text, options = options ?? new DictationCorrectionOptions() }, out var native)) return native;
         if (string.IsNullOrWhiteSpace(text)) return string.Empty;
         options ??= new DictationCorrectionOptions();
         var cleaned = ModelWrapper.Replace(text.Replace("\r\n", "\n").Replace('\r', '\n'), " ");
@@ -234,6 +238,7 @@ public static partial class DictationTextProcessor
         string candidate,
         DictationCorrectionOptions? options = null)
     {
+        if (RustCore.TryInvoke<string?>(new { operation = "accept", original, text = candidate, options = options ?? new DictationCorrectionOptions() }, out var native)) return native;
         if (string.IsNullOrWhiteSpace(candidate)) return null;
         var trimmed = candidate.Trim();
         if (ReasoningOrStructuredReply.IsMatch(trimmed)) return null;
@@ -256,6 +261,7 @@ public static partial class DictationTextProcessor
 
     public static string ExpandSnippets(string text, IReadOnlyList<SnippetItem> snippets)
     {
+        if (RustCore.TryInvoke<string>(new { operation = "snippets", text, snippets = snippets.Select(item => new[] { item.Trigger, item.Expansion }).ToArray() }, out var native)) return native;
         if (string.IsNullOrWhiteSpace(text) || snippets.Count == 0) return text;
         var expanded = text;
         foreach (var snippet in snippets

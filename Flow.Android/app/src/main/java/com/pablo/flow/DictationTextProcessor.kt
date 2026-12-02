@@ -42,6 +42,7 @@ object DictationTextProcessor {
     }
 
     fun prepareForCorrection(text: String, options: DictationCorrectionOptions = DictationCorrectionOptions()): String {
+        RustCore.text("prepare", text, options)?.let { return it }
         if (text.isBlank()) return ""
         var prepared = text.replace("\r\n", "\n").replace('\r', '\n')
         if (options.removeFillers) {
@@ -53,6 +54,7 @@ object DictationTextProcessor {
     }
 
     fun cleanFinal(text: String, options: DictationCorrectionOptions = DictationCorrectionOptions()): String {
+        RustCore.text("clean", text, options)?.let { return it }
         if (text.isBlank()) return ""
         var cleaned = text.replace("\r\n", "\n").replace('\r', '\n')
         cleaned = modelWrapper.replace(cleaned, " ")
@@ -72,6 +74,7 @@ object DictationTextProcessor {
         candidate: String,
         options: DictationCorrectionOptions = DictationCorrectionOptions()
     ): String? {
+        RustCore.invoke(org.json.JSONObject().put("operation", "accept").put("original", original).put("text", candidate).put("options", RustCore.options(options)))?.let { return if (it.isNull("value")) null else it.getString("value") }
         if (candidate.isBlank()) return null
         val trimmed = candidate.trim()
         if (reasoningOrStructuredReply.containsMatchIn(trimmed)) return null
@@ -83,6 +86,7 @@ object DictationTextProcessor {
     }
 
     fun expandSnippets(text: String, snippets: List<SnippetRecord>): String {
+        RustCore.snippets(text, snippets)?.let { return it }
         var expanded = text
         snippets.asSequence()
             .filter { it.trigger.isNotBlank() && it.expansion.isNotBlank() }
