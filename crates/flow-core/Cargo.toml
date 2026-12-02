@@ -16,3 +16,6 @@ whisper-rs = { version = "0.16", optional = true }
 
 [features]
 local-whisper = ["dep:whisper-rs"]
+
+[dev-dependencies]
+tempfile = "3"

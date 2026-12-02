@@ -131,3 +131,6 @@ fn job_invoke(input:&str,audio:Vec<u8>,flag:&Arc<AtomicBool>)->String{
     }
     engine_bridge::invoke(input,audio,flag)
 }
+
+#[cfg(target_os="android")]
+mod wave_jni;

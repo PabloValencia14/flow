@@ -17,6 +17,22 @@ internal object RustCore {
 
     private external fun nativeCall(request: String): String?
     private external fun nativeEngineCall(request: String, audio: ByteArray): String?
+    private external fun nativeWaveOpen(path: String): Long
+    private external fun nativeWaveAppend(handle: Long, buffer: ByteArray, count: Int): Float
+    private external fun nativeWaveClose(handle: Long, publish: Int): Long
+
+    fun openWave(path: String): Long? {
+        if (!available) return null
+        val handle = try { nativeWaveOpen(path) } catch (_: UnsatisfiedLinkError) { return null }
+        check(handle > 0) { "No se pudo crear el WAV de la reunión." }
+        return handle
+    }
+
+    fun appendWave(handle: Long, buffer: ByteArray, count: Int): Float =
+        nativeWaveAppend(handle, buffer, count).also { check(it >= 0f) { "No se pudo escribir el audio." } }
+
+    fun closeWave(handle: Long, publish: Boolean): Long =
+        nativeWaveClose(handle, if (publish) 1 else 0).also { check(it >= 0) { "No se pudo cerrar el WAV." } }
 
     fun engine(request: JSONObject, audio: ByteArray = ByteArray(0)): JSONObject? {
         if (!available) return null

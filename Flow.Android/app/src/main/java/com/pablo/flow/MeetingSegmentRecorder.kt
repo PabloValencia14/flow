@@ -8,7 +8,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import androidx.core.content.ContextCompat
-import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.max
 
@@ -25,6 +24,7 @@ class MeetingSegmentRecorder(
     private var recorder: AudioRecord? = null
     private var worker: Thread? = null
     private val segments = mutableListOf<MeetingAudioSegment>()
+    @Volatile private var captureFailure: Exception? = null
 
     @Synchronized
     @SuppressLint("MissingPermission")
@@ -53,9 +53,16 @@ class MeetingSegmentRecorder(
             "No se pudo abrir el micrófono para la reunión."
         }
         segments.clear()
+        captureFailure = null
+        try {
+            created.startRecording()
+            check(created.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "No se pudo iniciar el micrófono." }
+        } catch (error: Exception) {
+            created.release()
+            throw error
+        }
         recorder = created
         recording = true
-        created.startRecording()
         worker = Thread({ capture(created, bufferSize) }, "flow-meeting-capture").apply { start() }
     }
 
@@ -70,11 +77,13 @@ class MeetingSegmentRecorder(
             runCatching { active.stop() }
         }
         activeWorker?.join(3_000)
+        check(activeWorker?.isAlive != true) { "El grabador todavía está cerrando el audio; se conservan los segmentos." }
         synchronized(this) {
             runCatching { active.release() }
             recorder = null
             worker = null
             onLevel(0f)
+            captureFailure?.let { throw IllegalStateException("Error de captura; se conservan los segmentos grabados.", it) }
             return segments.toList()
         }
     }
@@ -84,43 +93,50 @@ class MeetingSegmentRecorder(
 
     private fun capture(active: AudioRecord, bufferSize: Int) {
         var index = 0
-        var startedAt = System.currentTimeMillis()
-        var pcm = ByteArrayOutputStream()
-        val buffer = ByteArray(bufferSize)
+        val epoch = System.currentTimeMillis()
+        var frames = 0L
+        var firstFrame = 0L
+        val framesPerSegment = (segmentDurationMs.coerceIn(1L, 300_000L) * AudioRecorder.SAMPLE_RATE / 1000).coerceAtLeast(1)
+        var sink: SegmentWaveSink? = null
+        val buffer = ByteArray(bufferSize.coerceAtMost(256 * 1024).let { it - it % 2 })
+        fun fileFor(index: Int) = File(directory, "segment-%04d.wav".format(index))
+        fun at(frame: Long) = epoch + frame * 1000 / AudioRecorder.SAMPLE_RATE
+        fun publish() {
+            val current = sink ?: return
+            current.finish()
+            synchronized(this) { segments += MeetingAudioSegment(index, fileFor(index), at(firstFrame), at(frames)) }
+            sink = null
+            index++
+            firstFrame = frames
+        }
         try {
             while (recording) {
                 val count = active.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
-                if (count <= 0) continue
-                pcm.write(buffer, 0, count)
-                onLevel(levelOf(buffer, count))
-                val now = System.currentTimeMillis()
-                if (now - startedAt >= segmentDurationMs) {
-                    appendSegment(index++, pcm.toByteArray(), startedAt, now)
-                    pcm = ByteArrayOutputStream()
-                    startedAt = now
+                if (count < 0) {
+                    if (!recording) break
+                    error("AudioRecord devolvió $count")
                 }
+                if (count == 0) continue
+                check(count % 2 == 0) { "Audio PCM16 incompleto." }
+                var offset = 0
+                var peak = 0f
+                while (offset < count) {
+                    val current = sink ?: SegmentWaveSink(fileFor(index)).also { sink = it }
+                    val remaining = ((framesPerSegment - (frames - firstFrame)) * 2).coerceAtMost((count - offset).toLong()).toInt()
+                    val data = if (offset == 0) buffer else buffer.copyOfRange(offset, offset + remaining)
+                    peak = maxOf(peak, current.append(data, remaining))
+                    offset += remaining
+                    frames += remaining / 2
+                    if (frames - firstFrame >= framesPerSegment) publish()
+                }
+                onLevel(peak)
             }
+            publish()
+        } catch (error: Exception) {
+            captureFailure = error
         } finally {
-            val endedAt = System.currentTimeMillis()
-            if (pcm.size() > 0) appendSegment(index, pcm.toByteArray(), startedAt, endedAt)
+            runCatching { sink?.abort() }
             onLevel(0f)
         }
-    }
-
-    private fun appendSegment(index: Int, pcm: ByteArray, startedAt: Long, endedAt: Long) {
-        val file = File(directory, "segment-%04d.wav".format(index))
-        file.writeBytes(WavPcm.encode(pcm, AudioRecorder.SAMPLE_RATE, 1))
-        synchronized(this) { segments += MeetingAudioSegment(index, file, startedAt, endedAt) }
-    }
-
-    private fun levelOf(buffer: ByteArray, count: Int): Float {
-        var peak = 0
-        var index = 0
-        while (index + 1 < count) {
-            val value = ((buffer[index].toInt() and 0xff) or (buffer[index + 1].toInt() shl 8)).toShort().toInt()
-            peak = max(peak, kotlin.math.abs(value))
-            index += 2
-        }
-        return (peak / 32768f).coerceIn(0f, 1f)
     }
 }

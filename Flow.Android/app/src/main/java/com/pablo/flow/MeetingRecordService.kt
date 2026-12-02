@@ -190,8 +190,13 @@ class MeetingRecordService : Service() {
 
     private fun cancelMeeting() {
         handler.removeCallbacks(timer)
-        executor.execute { recorder?.stop() }
-        meetingId?.let { File(filesDir, "meetings/$it").deleteRecursively() }
+        val cancelledId = meetingId
+        executor.execute {
+            // Do not remove the directory while the recording thread still owns it.
+            if (runCatching { recorder?.stop() }.isSuccess) {
+                cancelledId?.let { File(filesDir, "meetings/$it").deleteRecursively() }
+            }
+        }
         FlowMeetingState.isActive = false
         FlowMeetingState.audioLevel = 0f
         notifyMeetingTileState()
