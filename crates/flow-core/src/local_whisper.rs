@@ -1,5 +1,5 @@
 //! Optional local Whisper implementation. Requires a local ggml model and a CPU build of whisper.cpp.
-use crate::{audio::{pcm,speech_energy},dictation::{self,AsrConfidence},engines::Transcription,protocol::MeetingSegmentRequest};
+use crate::{audio::{pcm,SpeechProfile},dictation::{self,AsrConfidence},engines::Transcription,protocol::MeetingSegmentRequest};
 use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering}};
 use whisper_rs::{WhisperContext,WhisperContextParameters,FullParams,SamplingStrategy};
 
@@ -28,7 +28,8 @@ impl LocalWhisper{
         let (channels,rate,bytes)=pcm(wav).ok_or(LocalWhisperError::Audio)?;
         if channels!=1||rate!=16000{return Err(LocalWhisperError::Audio)}
         let samples:Vec<f32>=bytes.chunks_exact(2).map(|p|i16::from_le_bytes([p[0],p[1]]) as f32/32768.0).collect();
-        if samples.is_empty()||speech_energy(wav,None)==Some(false){return Ok(Transcription{text:String::new(),segments:Vec::new()})}
+        let profile=SpeechProfile::from_wave(wav);
+        if samples.is_empty()||profile.as_ref().is_some_and(|p|!p.has_speech(None)){return Ok(Transcription{text:String::new(),segments:Vec::new()})}
         let mut state=self.context.create_state()?;
         let mut params=FullParams::new(SamplingStrategy::Greedy{best_of:1});
         params.set_language(Some("es"));
@@ -47,7 +48,7 @@ impl LocalWhisper{
             let start=s.start_timestamp()*10;let end=s.end_timestamp()*10;
             let confidence=AsrConfidence{no_speech_probability:Some(s.no_speech_probability() as f64),..Default::default()};
             let text=dictation::clean_asr_segment_text(s.to_str()?,confidence);
-            if text.is_empty()||dictation::needs_audio_energy_confirmation(&text,confidence)&&speech_energy(wav,Some((start,end)))==Some(false){continue}
+            if text.is_empty()||dictation::needs_audio_energy_confirmation(&text,confidence)&&profile.as_ref().is_some_and(|p|!p.has_speech(Some((start,end)))){continue}
             segments.push(MeetingSegmentRequest{segment_id:index.to_string(),speaker:"Persona 1".into(),start_ms:start,end_ms:end,text});
         }
         Ok(Transcription{text:segments.iter().map(|s|s.text.as_str()).collect::<Vec<_>>().join(" "),segments})

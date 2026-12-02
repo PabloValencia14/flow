@@ -1,5 +1,5 @@
 //! HTTP engines; credentials are supplied by the platform adapter, never persisted here.
-use crate::{audio::speech_energy,dictation::{self,AsrConfidence,CorrectionOptions},protocol::MeetingSegmentRequest};
+use crate::{audio::SpeechProfile,dictation::{self,AsrConfidence,CorrectionOptions},protocol::MeetingSegmentRequest};
 use reqwest::{Client,multipart::{Form,Part}};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
@@ -56,11 +56,13 @@ struct WhisperSegment{#[serde(default)]text:String,#[serde(default)]start:f64,#[
 fn parse_transcription(value:Value,audio:&[u8])->Result<Transcription,EngineError>{
     let raw:WhisperResponse=serde_json::from_value(value).map_err(|_|EngineError::InvalidResponse)?;
     let had_segments=!raw.segments.is_empty();let mut segments=Vec::new();
+    // Lazily analyze each WAV at most once, even if many segments need confirmation.
+    let profile=std::cell::OnceCell::new();
     for s in raw.segments{
         let confidence=AsrConfidence{no_speech_probability:s.no_speech_prob,avg_log_prob:s.avg_logprob,compression_ratio:s.compression_ratio,token_probability:None};
         let text=dictation::clean_asr_segment_text(&s.text,confidence);if text.is_empty(){continue}
         let start=(s.start.max(0.0)*1000.0).round() as i64;let end=(s.end.max(s.start).max(0.0)*1000.0).round() as i64;
-        if dictation::needs_audio_energy_confirmation(&text,confidence)&&speech_energy(audio,Some((start,end)))==Some(false){continue}
+        if dictation::needs_audio_energy_confirmation(&text,confidence)&&profile.get_or_init(||SpeechProfile::from_wave(audio)).as_ref().is_some_and(|p|!p.has_speech(Some((start,end)))){continue}
         segments.push(MeetingSegmentRequest{segment_id:segments.len().to_string(),speaker:"Persona 1".into(),start_ms:start,end_ms:end,text});
     }
     let text=if !segments.is_empty(){segments.iter().map(|s|s.text.as_str()).collect::<Vec<_>>().join(" ")}else if had_segments{String::new()}else{dictation::remove_asr_artifacts(&raw.text)};

@@ -18,13 +18,19 @@ pub(crate) fn pcm(data:&[u8])->Option<(usize,usize,&[u8])>{
     }
     None
 }
-pub fn speech_energy(wav:&[u8],range_ms:Option<(i64,i64)>)->Option<bool>{
+pub struct SpeechProfile {
+    rms:Vec<f64>,
+    peaks:Vec<f64>,
+    baseline:f64,
+}
+impl SpeechProfile{
+pub fn from_wave(wav:&[u8])->Option<Self>{
     let (channels,rate,data)=pcm(wav)?;
     let frame=channels.checked_mul(2)?;
     let frames_per_window=(rate/50).max(1);
     let bytes_per_window=frame.checked_mul(frames_per_window)?;
     let count=data.len()/bytes_per_window;
-    if count<4{return Some(false)}
+    if count<4{return Some(Self{rms:Vec::new(),peaks:Vec::new(),baseline:0.0})}
     let mut rms=Vec::with_capacity(count);
     let mut peaks=Vec::with_capacity(count);
     for window in data.chunks_exact(bytes_per_window){
@@ -37,14 +43,23 @@ pub fn speech_energy(wav:&[u8],range_ms:Option<(i64,i64)>)->Option<bool>{
     }
     let mut sorted=rms.clone();sorted.sort_by(f64::total_cmp);
     let baseline=sorted[(sorted.len()/10).min(sorted.len()-1)];
+    Some(Self{rms,peaks,baseline})
+}
+pub fn has_speech(&self,range_ms:Option<(i64,i64)>)->bool{
+    let count=self.rms.len();
+    if count<4{return false}
     let (start,end)=if let Some((s,e))=range_ms.filter(|(s,e)|e>s){
         let start=s.saturating_sub(250).max(0) as usize/20;
         let end=(e.saturating_add(250).max(0) as usize).div_ceil(20);
         (start.min(count-1),end.min(count-1).max(start.min(count-1)))
     }else{(0,count-1)};
     let mut active=0;let mut max_rms=0.0f64;let mut max_peak=0.0f64;
-    for i in start..=end{max_rms=max_rms.max(rms[i]);max_peak=max_peak.max(peaks[i]);if rms[i]>=0.0022&&peaks[i]>=0.0085{active+=1}}
-    Some(active>=3&&!(max_peak<0.022&&max_rms<=0.0022f64.max(baseline*1.30)))
+    for i in start..=end{max_rms=max_rms.max(self.rms[i]);max_peak=max_peak.max(self.peaks[i]);if self.rms[i]>=0.0022&&self.peaks[i]>=0.0085{active+=1}}
+    active>=3&&!(max_peak<0.022&&max_rms<=0.0022f64.max(self.baseline*1.30))
+}
+}
+pub fn speech_energy(wav:&[u8],range_ms:Option<(i64,i64)>)->Option<bool>{
+    SpeechProfile::from_wave(wav).map(|p|p.has_speech(range_ms))
 }
 #[cfg(test)]
 mod tests{
@@ -62,5 +77,9 @@ mod tests{
         assert_eq!(speech_energy(&speech,None),Some(true));assert_eq!(speech_energy(&speech,Some((300,1100))),Some(true));assert_eq!(speech_energy(&speech,Some((1600,3900))),Some(false));
         assert_eq!(speech_energy(&wave(2500,|i,ms|((i as f64*0.11).sin()*420.0*(0.45+0.55*(ms*std::f64::consts::PI/240.0).sin().abs()))as i16),None),Some(true));
         assert_eq!(speech_energy(b"not wav",None),None);
+        let profile=SpeechProfile::from_wave(&speech).unwrap();
+        for range in [None,Some((300,1100)),Some((1600,3900)),Some((0,20))]{
+            assert_eq!(Some(profile.has_speech(range)),speech_energy(&speech,range));
+        }
     }
 }

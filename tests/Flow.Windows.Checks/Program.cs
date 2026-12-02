@@ -125,6 +125,20 @@ try
         return stream.ToArray();
     }
 
+    // Range conversion must not include samples outside the selected slice.
+    var rawSamples = new short[] { 1000, 2000, 3000, 4000, 5000, 6000 };
+    var rawBytes = new byte[rawSamples.Length * 2];
+    Buffer.BlockCopy(rawSamples, 0, rawBytes, 0, rawBytes.Length);
+    var snapshot = new AudioCaptureSnapshot(rawBytes, new NAudio.Wave.WaveFormat(16000, 16, 1), rawBytes.Length, 0);
+    var rangeWave = AudioCapture.ToWhisperWave(snapshot, 2, 10);
+    using (var rangeReader = new NAudio.Wave.WaveFileReader(new MemoryStream(rangeWave)))
+    {
+        var converted = new byte[8];
+        Check(rangeReader.Read(converted, 0, converted.Length) == converted.Length && rangeReader.Length == 8,
+            "El WAV contiene solo las cuatro muestras del intervalo");
+        Check(Enumerable.Range(0, 4).All(i => Math.Abs(BitConverter.ToInt16(converted, i * 2) - rawSamples[i + 1]) <= 1),
+            "La conversión por bloques conserva las muestras seleccionadas");
+    }
     var pureSilenceWav = BuildTestWave(2_000, (_, _) => 0);
     Check(!AudioCapture.HasSpeechEnergy(pureSilenceWav), "La puerta de energía rechaza el silencio puro");
 
