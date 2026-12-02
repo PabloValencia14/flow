@@ -1,3 +1,7 @@
-# FlowHub Rust (experimental)
+# FlowHub Rust
 
-`cargo run -p flow-hub` starts the Rust server. Use a separate copied database and knowledge directory for validation. The existing FlowHub service is not replaced. Environment variable names and default listener match the .NET version. HTTP only; terminate TLS at Tailscale Serve/reverse proxy. Windows service integration not yet ported. Uploads are buffered and capped at 256 MiB (intentional temporary limit); streaming and orphan-file cleanup remain pending. Exports are not atomic with the SQL transaction, as in the original. Existing audio paths are read from the database; new filenames are content-addressed. WebSocket subscribers that lag are disconnected and must recover via pull. Compatibility and compilation must be verified before deployment.
+Build: cargo build -p flow-hub --release. Run target/release/flow-hub (or .exe). HTTP listener defaults to loopback port 8790; use TLS reverse proxy for remote access. Uses existing FLOW_HUB_* environment names and appsettings.json.
+
+The server supports SQLite v1, REST, WebSocket events, authenticated endpoints, meeting exports and streamed audio uploads with incremental SHA-256. FLOW_HUB_MAX_AUDIO_BYTES limits individual uploads (default 4 GiB). Temporary uploads are discarded on errors; completed files use content-addressed paths. The original filenames may differ. Exports and DB are not a single atomic transaction.
+
+For a separate Windows service: run FlowHub/install-flowhub-rust-service.ps1 -Binary target/release/flow-hub.exe in an elevated PowerShell. It creates a separate service and data directory on port 8791. Never point a test instance at production storage. The existing .NET service stays unchanged. See docs/rust-migration.md and tests/flow-hub/verify.py for verification.

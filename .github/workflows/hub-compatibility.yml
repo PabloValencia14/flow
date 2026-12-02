@@ -1,0 +1,49 @@
+name: FlowHub compatibility
+on:
+  push:
+    branches: [migration/rust]
+    paths: ['crates/flow-hub/**', 'crates/flow-core/**', 'FlowHub/**', 'tests/flow-hub/**', '.github/workflows/hub-compatibility.yml']
+  pull_request:
+    paths: ['crates/flow-hub/**', 'crates/flow-core/**', 'FlowHub/**', 'tests/flow-hub/**', '.github/workflows/hub-compatibility.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  compatibility:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build -p flow-hub --release
+      - run: dotnet build FlowHub/FlowHub.csproj -c Release
+      - name: Validate database and protocol across runtimes
+        shell: pwsh
+        run: |
+          $bin = if ($IsWindows) { 'target/release/flow-hub.exe' } else { 'target/release/flow-hub' }
+          python tests/flow-hub/verify.py --dotnet FlowHub/bin/Release/net9.0/FlowHub.dll --rust $bin
+      - name: Validate Windows service lifecycle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = 'FlowHubRustCI'
+          $root = Join-Path $env:RUNNER_TEMP 'flowhub-rust-service-ci'
+          try {
+            ./FlowHub/install-flowhub-rust-service.ps1 -Binary target/release/flow-hub.exe -AppRoot $root -ServiceName $name -Port 28791
+            Stop-Service $name
+            (Get-Service $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+          } finally {
+            sc.exe delete $name | Out-Host
+          }

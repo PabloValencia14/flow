@@ -32,6 +32,14 @@ jobs:
         shell: pwsh
         run: |
           if (!(Get-ChildItem tests/Flow.Windows.Checks/bin -Recurse -Filter flow_native.dll)) { throw "Native library not copied" }
+      - name: Build Windows installer
+        shell: pwsh
+        run: ./installer/Build-FlowInstaller.ps1 -Clean
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flow-windows-rust-installer
+          path: installer/release/Flow-Windows-Installer.zip
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: flow-windows-rust-native
