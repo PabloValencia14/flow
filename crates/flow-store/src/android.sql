@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS sync_outbox(event_id TEXT PRIMARY KEY, entity TEXT NOT NULL, entity_id TEXT NOT NULL, operation TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dictations(id TEXT PRIMARY KEY, text TEXT NOT NULL, raw_transcript TEXT NOT NULL, language TEXT NOT NULL, duration_ms INTEGER NOT NULL, corrected INTEGER NOT NULL DEFAULT 0, transcription_model TEXT NOT NULL, correction_model TEXT, created_at INTEGER NOT NULL, device_id TEXT NOT NULL, favorite INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ix_dictations_created_at ON dictations(created_at DESC);
+CREATE TABLE IF NOT EXISTS meetings(id TEXT PRIMARY KEY, title TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, duration_ms INTEGER NOT NULL DEFAULT 0, summary TEXT, transcript TEXT, participants_json TEXT NOT NULL DEFAULT '[]', agreements_json TEXT NOT NULL DEFAULT '[]', tasks_json TEXT NOT NULL DEFAULT '[]', segments_json TEXT NOT NULL DEFAULT '[]', audio_path TEXT, audio_asset_id TEXT, audio_file_name TEXT, audio_sha256 TEXT, synced INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS meeting_segments(id TEXT PRIMARY KEY, meeting_id TEXT NOT NULL, segment_index INTEGER NOT NULL, audio_path TEXT NOT NULL, transcript TEXT, created_at INTEGER NOT NULL, FOREIGN KEY(meeting_id) REFERENCES meetings(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS ix_meeting_segments_meeting ON meeting_segments(meeting_id, segment_index);
+CREATE TABLE IF NOT EXISTS dictionary_entries(id TEXT PRIMARY KEY, word TEXT NOT NULL, replacement TEXT, category TEXT, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_dictionary_word ON dictionary_entries(word);
+CREATE TABLE IF NOT EXISTS snippets(id TEXT PRIMARY KEY, trigger TEXT NOT NULL, expansion TEXT NOT NULL, category TEXT, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_snippets_trigger ON snippets(trigger);
+CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
