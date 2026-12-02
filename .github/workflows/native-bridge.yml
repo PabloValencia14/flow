@@ -5,6 +5,10 @@ on:
     paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', '.github/workflows/native-bridge.yml']
   pull_request:
     paths: ['Cargo.toml', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', '.github/workflows/native-bridge.yml']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:

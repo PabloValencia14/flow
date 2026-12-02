@@ -57,8 +57,7 @@ class MeetingImportProcessor(private val context: Context, private val onStatus:
             audioSha256 = MeetingAudio.sha256(audioFile)
         )
         LocalStore(context).apply {
-            saveMeeting(meeting)
-            enqueueMeeting(meeting, FlowPreferences(context).deviceId)
+            saveAndEnqueueMeeting(meeting, FlowPreferences(context).deviceId)
             close()
         }
         FlowSyncWorker.schedule(context)

@@ -34,6 +34,7 @@ pub fn dispatch(input:Value)->Result<Value,String>{
         "store_enqueue"=>store.enqueue_with_id(&req.entity,&req.entity_id,&req.mutation,&req.payload,req.event_id.as_deref()).map(|v|json!(v)),
         "store_set_sequence"=>store.set_sequence(req.sequence).map(|()|json!(true)),
         "store_mark_meeting"=>store.mark_meeting(&req.entity_id,req.synced).map(|()|json!(true)),
+        "store_save_and_enqueue_meeting"=>store.save_and_enqueue_meeting(&req.entity_id,&req.payload).map(|id|json!(id)),
         "store_save_meeting"=>store.save_meeting(&req.entity_id,&req.payload,req.synced).map(|()|json!(true)),
         "store_favorite"=>store.toggle_favorite(&req.entity_id).map(|()|json!(true)),
         "store_clear_history"=>store.clear_history().map(|()|json!(true)),

@@ -25,7 +25,7 @@ fn run()->anyhow::Result<()>{
     handler.set_service_status(status(ServiceState::StartPending,0))?;
     let result=(||->anyhow::Result<()>{
         let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-        rt.block_on(super::serve(async{
+        rt.block_on(super::serve(async move{
             if !*rx.borrow(){let _=rx.changed().await;}
             let _=handler.set_service_status(status(ServiceState::StopPending,0));
         },||{handler.set_service_status(status(ServiceState::Running,0))?;Ok(())}))

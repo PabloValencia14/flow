@@ -65,6 +65,24 @@ impl LocalStore{
         let column=if self.layout==Layout::Windows{"is_synced"}else{"synced"};
         self.conn.execute(&format!("UPDATE meetings SET {column}=?1 WHERE id=?2"),params![synced as i64,id])?;Ok(())
     }
+    pub fn save_and_enqueue_meeting(&mut self,id:&str,payload:&Value)->Result<String>{
+        let mut wire=payload.clone();
+        let obj=wire.as_object_mut().ok_or_else(||anyhow::anyhow!("invalid meeting payload"))?;
+        obj.insert("meetingId".into(),json!(id));
+        obj.insert("exportToKnowledge".into(),json!(true));
+        obj.remove("id");obj.remove("isSynced");
+        if let Some(items)=obj.get_mut("segments").and_then(Value::as_array_mut){
+            for item in items{
+                if item.get("segmentId").is_none(){if let Some(id)=item.get("id").cloned(){item["segmentId"]=id;}}
+                if let Some(o)=item.as_object_mut(){o.remove("id");}
+            }
+        }
+        let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        apply(&tx,self.layout,"meetings",id,"upsert",&wire,false)?;
+        let eid=Uuid::new_v4().to_string();
+        enqueue(&tx,self.layout,&eid,"meetings",id,"upsert",&wire)?;
+        tx.commit()?;Ok(eid)
+    }
     pub fn save_meeting(&mut self,id:&str,payload:&Value,synced:bool)->Result<()>{
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         apply(&tx,self.layout,"meetings",id,"upsert",payload,false)?;

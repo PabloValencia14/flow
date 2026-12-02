@@ -453,6 +453,13 @@ public sealed class LocalOutbox
         await command.ExecuteNonQueryAsync();
     }
 
+    public async Task SaveAndEnqueueMeetingAsync(MeetingHistoryItem meeting, string deviceId)
+    {
+        if (RustCore.TryInvoke<string>(new { operation = "store_save_and_enqueue_meeting", database = DatabasePath, layout = "windows", entityId = meeting.Id, payload = meeting }, out _, strict: true)) return;
+        await SaveMeetingAsync(meeting);
+        await EnqueueMeetingAsync(meeting, deviceId);
+    }
+
     public Task EnqueueMeetingAsync(MeetingHistoryItem meeting, string deviceId)
     {
         var payload = new MeetingSyncPayload(

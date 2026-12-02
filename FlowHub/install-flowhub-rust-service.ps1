@@ -19,8 +19,8 @@ $exe = Join-Path $root 'flow-hub.exe'
 $config = Join-Path $root 'appsettings.json'
 if ((Test-Path $exe) -or (Test-Path $config) -or (Test-Path (Join-Path $root 'data'))) { throw 'Selecciona un directorio de pruebas vacío.' }
 Copy-Item -LiteralPath $Binary -Destination $exe
-@{ FlowHub = @{ Urls = "http://127.0.0.1:$Port"; DataRoot = (Join-Path $root 'data'); KnowledgeRoot = (Join-Path $root 'knowledge') } } |
-    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+$json = @{ FlowHub = @{ Urls = "http://127.0.0.1:$Port"; DataRoot = (Join-Path $root 'data'); KnowledgeRoot = (Join-Path $root 'knowledge') } } | ConvertTo-Json -Depth 4
+[IO.File]::WriteAllText($config, $json, [Text.UTF8Encoding]::new($false))
 $servicePath = '"{0}" --service {1}' -f $exe, $ServiceName
 New-Service -Name $ServiceName -BinaryPathName $servicePath -DisplayName 'FlowHub Rust (validation)' -StartupType Manual | Out-Null
 # An existing machine FLOW_HUB_* variable can override configuration. Set

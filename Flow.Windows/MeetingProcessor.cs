@@ -54,8 +54,7 @@ public sealed class MeetingProcessor(LocalOutbox outbox, GroqTranscriber transcr
             id,
             fileName,
             await Sha256Async(audioPath));
-        await outbox.SaveMeetingAsync(meeting);
-        await outbox.EnqueueMeetingAsync(meeting, deviceId);
+        await outbox.SaveAndEnqueueMeetingAsync(meeting, deviceId);
         return meeting;
     }
 

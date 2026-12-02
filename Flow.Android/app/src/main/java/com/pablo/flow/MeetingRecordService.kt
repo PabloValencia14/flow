@@ -176,8 +176,7 @@ class MeetingRecordService : Service() {
             audioFileName = "meeting.wav",
             audioSha256 = MeetingAudio.sha256(mergedAudio)
         )
-        localStore.saveMeeting(meeting, synced = false)
-        localStore.enqueueMeeting(meeting, FlowPreferences(this).deviceId)
+        localStore.saveAndEnqueueMeeting(meeting, FlowPreferences(this).deviceId)
         FlowSyncWorker.schedule(this)
         FlowSyncWorker.runNow(this)
         FlowMeetingState.status = "Reunión guardada; sincronización pendiente o en curso."

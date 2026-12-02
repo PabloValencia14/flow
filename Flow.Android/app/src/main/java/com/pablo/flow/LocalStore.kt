@@ -110,8 +110,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
         writableDatabase.insertWithOnConflict("meetings", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun enqueueMeeting(meeting: MeetingRecord, deviceId: String) {
-        val payload = JSONObject().apply {
+    private fun meetingPayload(meeting: MeetingRecord, deviceId: String): JSONObject = JSONObject().apply {
             put("meetingId", meeting.id)
             put("title", meeting.title)
             put("startedAt", meeting.startedAt)
@@ -131,7 +130,20 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
             put("deviceId", deviceId)
             put("exportToKnowledge", true)
         }
-        enqueue("meetings", meeting.id, "upsert", payload.toString())
+    fun enqueueMeeting(meeting: MeetingRecord, deviceId: String) {
+        enqueue("meetings", meeting.id, "upsert", meetingPayload(meeting, deviceId).toString())
+    }
+
+    fun saveAndEnqueueMeeting(meeting: MeetingRecord, deviceId: String) {
+        val payload = meetingPayload(meeting, deviceId).put("audioPath", meeting.audioPath ?: JSONObject.NULL)
+        if (RustCore.store(nativeRequest("store_save_and_enqueue_meeting").put("entityId", meeting.id).put("payload", payload)) != null) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            saveMeeting(meeting)
+            enqueueMeeting(meeting, deviceId)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     fun saveMeetingSegment(meetingId: String, index: Int, audioPath: String, transcript: String?) {
