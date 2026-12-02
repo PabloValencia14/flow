@@ -19,3 +19,6 @@ jni = "0.21"
 
 [dev-dependencies]
 tempfile = "3"
+
+[features]
+local-whisper = ["flow-core/local-whisper"]

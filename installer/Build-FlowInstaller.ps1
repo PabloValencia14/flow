@@ -30,10 +30,18 @@ if ($Clean -and (Test-Path -LiteralPath $outputRoot)) {
     Remove-Item -LiteralPath $outputRoot -Recurse -Force
 }
 
+$cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue
+if ($null -eq $cargo) { throw 'Se necesita Rust y LLVM para compilar flow_native con Whisper local.' }
+Push-Location (Join-Path $installerRoot '..')
+try {
+    & $cargo.Source build -p flow-native --release --features local-whisper | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Falló la compilación de flow_native.' }
+} finally { Pop-Location }
+
 New-Item -ItemType Directory -Force -Path $payload | Out-Null
 Write-Host 'Publicando Flow.Windows como aplicación autocontenida win-x64…' -ForegroundColor Yellow
 & $dotnet.Source publish $project -c Release -r win-x64 --self-contained true -o $payload --nologo | Out-Host
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $payload 'Flow.Windows.exe'))) {
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $payload 'Flow.Windows.exe')) -or -not (Test-Path -LiteralPath (Join-Path $payload 'flow_native.dll'))) {
     throw 'La publicación de Flow.Windows ha fallado.'
 }
 

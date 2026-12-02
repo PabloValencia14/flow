@@ -5,6 +5,8 @@ use serde_json::{json,Value};
 use std::ffi::{CStr,CString,c_char};
 mod engine_bridge;
 mod store_bridge;
+#[cfg(feature="local-whisper")]
+mod whisper_bridge;
 #[derive(Deserialize,Default)]
 #[serde(default,rename_all="camelCase")]
 struct Options{remove_fillers:Option<bool>,remove_repetitions:Option<bool>,resolve_self_corrections:Option<bool>,format_text:Option<bool>}
@@ -84,27 +86,27 @@ mod tests{
     }
 }
 
-use std::sync::atomic::{AtomicBool,Ordering};
+use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 #[no_mangle]
-pub extern "C" fn flow_job_new()->*mut AtomicBool{Box::into_raw(Box::new(AtomicBool::new(false)))}
+pub extern "C" fn flow_job_new()->*mut Arc<AtomicBool>{Box::into_raw(Box::new(Arc::new(AtomicBool::new(false))))}
 /// # Safety
 /// Keep the job alive until cancellation callbacks and the call have returned.
 #[no_mangle]
-pub unsafe extern "C" fn flow_job_cancel(job:*mut AtomicBool){if let Some(flag)=unsafe{job.as_ref()}{flag.store(true,Ordering::Release)}}
+pub unsafe extern "C" fn flow_job_cancel(job:*mut Arc<AtomicBool>){if let Some(flag)=unsafe{job.as_ref()}{flag.store(true,Ordering::Release)}}
 /// # Safety
 /// Only free a live job after its call and callbacks have completed.
 #[no_mangle]
-pub unsafe extern "C" fn flow_job_free(job:*mut AtomicBool){if !job.is_null(){drop(unsafe{Box::from_raw(job)})}}
+pub unsafe extern "C" fn flow_job_free(job:*mut Arc<AtomicBool>){if !job.is_null(){drop(unsafe{Box::from_raw(job)})}}
 /// # Safety
 /// Request is a NUL-terminated UTF-8 string; audio contains len readable bytes.
 /// The job remains alive. The returned string is owned by Rust.
 #[no_mangle]
-pub unsafe extern "C" fn flow_job_call(job:*const AtomicBool,request:*const c_char,audio:*const u8,len:usize)->*mut c_char{
+pub unsafe extern "C" fn flow_job_call(job:*const Arc<AtomicBool>,request:*const c_char,audio:*const u8,len:usize)->*mut c_char{
     if job.is_null()||request.is_null()||len>25*1024*1024||(len>0&&audio.is_null()){return std::ptr::null_mut()}
     let flag=unsafe{&*job};
     let Ok(input)=unsafe{CStr::from_ptr(request)}.to_str() else{return std::ptr::null_mut()};
     let data=if len==0{Vec::new()}else{unsafe{std::slice::from_raw_parts(audio,len)}.to_vec()};
-    CString::new(engine_bridge::invoke(input,data,flag)).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
+    CString::new(job_invoke(input,data,flag)).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
 }
 #[cfg(target_os="android")]
 mod android_engine{
@@ -118,4 +120,14 @@ mod android_engine{
         let result=engine_bridge::invoke(&input,data,&AtomicBool::new(false));
         env.new_string(result).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
     }
+}
+
+fn job_invoke(input:&str,audio:Vec<u8>,flag:&Arc<AtomicBool>)->String{
+    #[cfg(feature="local-whisper")]
+    if let Ok(request)=serde_json::from_str::<Value>(input){
+        if request.get("operation").and_then(Value::as_str).is_some_and(|s|s.starts_with("whisper_")){
+            return whisper_bridge::invoke(request,audio,flag.clone())
+        }
+    }
+    engine_bridge::invoke(input,audio,flag)
 }

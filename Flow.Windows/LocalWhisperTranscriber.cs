@@ -51,6 +51,13 @@ public static class LocalWhisperTranscriber
         if (!File.Exists(path))
             throw new InvalidOperationException($"Falta el modelo Whisper «{NormalizeModel(model)}». Descárgalo en Ajustes > Modelos locales.");
 
+        var native = RustCore.EngineAsync<bool>(new { operation = "whisper_open", modelPath = path }, null, CancellationToken.None).GetAwaiter().GetResult();
+        if (native.Available && native.Error != "invalid_response")
+        {
+            if (native.Error is not null) throw new InvalidOperationException($"Whisper Rust: {native.Error}");
+            return new LocalWhisperSession(path, NormalizeModel(model));
+        }
+
         var factory = WhisperFactory.FromPath(path);
         WhisperProcessor? previewProcessor = null;
         WhisperProcessor? finalProcessor = null;
@@ -96,9 +103,10 @@ public static class LocalWhisperTranscriber
 
 public sealed class LocalWhisperSession : IDisposable
 {
-    private readonly WhisperFactory _factory;
-    private readonly WhisperProcessor _previewProcessor;
-    private readonly WhisperProcessor _finalProcessor;
+    private readonly WhisperFactory? _factory;
+    private readonly WhisperProcessor? _previewProcessor;
+    private readonly WhisperProcessor? _finalProcessor;
+    private readonly string? _nativeModelPath;
     private readonly SemaphoreSlim _processing = new(1, 1);
 
     internal LocalWhisperSession(
@@ -113,6 +121,23 @@ public sealed class LocalWhisperSession : IDisposable
         Model = model;
     }
 
+    internal LocalWhisperSession(string path, string model)
+    {
+        _nativeModelPath = path;
+        Model = model;
+    }
+
+    private sealed record NativeTranscription(string Text, IReadOnlyList<MeetingSyncSegment> Segments);
+
+    private async Task<NativeTranscription> TranscribeNativeAsync(byte[] wav, bool preview, CancellationToken token)
+    {
+        var native = await RustCore.EngineAsync<NativeTranscription>(
+            new { operation = "whisper_transcribe", modelPath = _nativeModelPath, preview }, wav, token);
+        if (!native.Available || native.Error is not null || native.Value is null)
+            throw new InvalidOperationException($"Whisper Rust: {native.Error ?? "invalid_response"}");
+        return native.Value;
+    }
+
     public string Model { get; }
 
     public async Task<IReadOnlyList<LocalWhisperSegment>> TranscribePreviewAsync(byte[] wav, CancellationToken cancellationToken)
@@ -121,9 +146,14 @@ public sealed class LocalWhisperSession : IDisposable
         await _processing.WaitAsync(cancellationToken);
         try
         {
+            if (_nativeModelPath is not null)
+            {
+                var native = await TranscribeNativeAsync(wav, true, cancellationToken);
+                return native.Segments.Select(s => new LocalWhisperSegment(s.Text, TimeSpan.FromMilliseconds(s.StartMs), TimeSpan.FromMilliseconds(s.EndMs))).ToArray();
+            }
             using var stream = new MemoryStream(wav, writable: false);
             var segments = new List<LocalWhisperSegment>();
-            await foreach (var result in _previewProcessor.ProcessAsync(stream).WithCancellation(cancellationToken))
+            await foreach (var result in _previewProcessor!.ProcessAsync(stream).WithCancellation(cancellationToken))
             {
                 var text = DictationTextProcessor.CleanAsrSegmentText(
                     result.Text,
@@ -154,9 +184,11 @@ public sealed class LocalWhisperSession : IDisposable
         await _processing.WaitAsync(cancellationToken);
         try
         {
+            if (_nativeModelPath is not null)
+                return (await TranscribeNativeAsync(wav, false, cancellationToken)).Text;
             using var stream = new MemoryStream(wav, writable: false);
             var segments = new List<string>();
-            await foreach (var result in _finalProcessor.ProcessAsync(stream).WithCancellation(cancellationToken))
+            await foreach (var result in _finalProcessor!.ProcessAsync(stream).WithCancellation(cancellationToken))
             {
                 var text = DictationTextProcessor.CleanAsrSegmentText(
                     result.Text,
@@ -183,9 +215,9 @@ public sealed class LocalWhisperSession : IDisposable
 
     public void Dispose()
     {
-        _previewProcessor.Dispose();
-        _finalProcessor.Dispose();
-        _factory.Dispose();
+        _previewProcessor?.Dispose();
+        _finalProcessor?.Dispose();
+        _factory?.Dispose();
         _processing.Dispose();
     }
 }

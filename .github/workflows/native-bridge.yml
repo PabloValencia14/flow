@@ -16,7 +16,13 @@ jobs:
         with:
           dotnet-version: '9.0.x'
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable build -p flow-native --release
+      - name: Configure LLVM for Whisper
+        shell: pwsh
+        run: |
+          $llvm = 'C:\Program Files\LLVM\bin'
+          if (Test-Path "$llvm\libclang.dll") { "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV }
+      - run: cargo +stable test -p flow-native --features local-whisper
+      - run: cargo +stable build -p flow-native --release --features local-whisper
       - run: dotnet run --project tests/Flow.Windows.Checks -c Release
       - name: Confirm native library was copied
         shell: pwsh
