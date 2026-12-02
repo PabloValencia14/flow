@@ -786,6 +786,14 @@ public sealed class FlowClient : IAsyncDisposable
                     operation = item.Operation,
                     payload = JsonDocument.Parse(item.PayloadJson).RootElement.Clone()
                 }).ToArray();
+                var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_push", serverUrl = server, token, push = new { deviceId = DeviceId, operations } }, null, CancellationToken.None);
+                if (native.Available)
+                {
+                    if (native.Error is not null) return new SyncSummary(0, 0, $"FlowHub: {native.Error} ({native.Status})");
+                    acknowledged = ReadAcknowledgedEventIds(native.Value.GetRawText());
+                }
+                else
+                {
                 using var request = new HttpRequestMessage(HttpMethod.Post, $"{server.TrimEnd('/')}/v1/sync/push");
                 request.Content = JsonContent.Create(new { deviceId = DeviceId, operations });
                 AddAuthorization(request, token);
@@ -798,6 +806,8 @@ public sealed class FlowClient : IAsyncDisposable
                 }
 
                 acknowledged = ReadAcknowledgedEventIds(body);
+                }
+                acknowledged.IntersectWith(pending.Select(item => item.EventId));
                 if (acknowledged.Count == 0)
                 {
                     _status("FlowHub no confirmó las operaciones; la cola se conserva.");
@@ -876,6 +886,12 @@ public sealed class FlowClient : IAsyncDisposable
 
     private async Task<bool> RegisterDeviceAsync(string server, string? token)
     {
+        var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_register", serverUrl = server, token, device = new
+        {
+            deviceId = DeviceId, name = "MSI Pablo", platform = "windows",
+            version = typeof(FlowClient).Assembly.GetName().Version?.ToString() ?? "unknown"
+        } }, null, CancellationToken.None);
+        if (native.Available) return native.Error is null;
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{server.TrimEnd('/')}/v1/devices");
         request.Content = JsonContent.Create(new
         {
@@ -892,6 +908,15 @@ public sealed class FlowClient : IAsyncDisposable
     private async Task<(int Count, long ServerSequence, string? Error)> PullAsync(string server, string? token)
     {
         var sequence = await _outbox.GetServerSequenceAsync();
+        var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_pull", serverUrl = server, token, after = sequence, limit = 500 }, null, CancellationToken.None);
+        if (native.Available)
+        {
+            if (native.Error is not null) return (0, sequence, $"FlowHub: {native.Error} ({native.Status})");
+            if (RustCore.TryInvoke<long>(new { operation = "store_apply", database = _outbox.DatabasePath, layout = "windows", events = native.Value }, out var rustCursor, strict: true))
+                return (native.Value.GetArrayLength(), rustCursor, null);
+            // Old native DLL: do not advance the cursor without applying its events.
+            return (0, sequence, "Biblioteca Rust incompatible.");
+        }
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{server.TrimEnd('/')}/v1/sync/pull?after={sequence}&limit=500");
         AddAuthorization(request, token);
         using var response = await _syncHttp.SendAsync(request);
@@ -952,6 +977,8 @@ public sealed class FlowClient : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(meeting.AudioPath) || !File.Exists(meeting.AudioPath)) return null;
         try
         {
+            var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_audio", serverUrl = server, token, meetingId = meeting.Id, audioPath = meeting.AudioPath, fileName = meeting.AudioFileName ?? Path.GetFileName(meeting.AudioPath), sha256 = meeting.AudioSha256 }, null, CancellationToken.None);
+            if (native.Available) return native.Error is null ? null : $"FlowHub: {native.Error} ({native.Status})";
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{server.TrimEnd('/')}/v1/meetings/{Uri.EscapeDataString(meeting.Id)}/audio?filename={Uri.EscapeDataString(meeting.AudioFileName ?? Path.GetFileName(meeting.AudioPath))}");
             var content = new StreamContent(File.OpenRead(meeting.AudioPath));
             content.Headers.ContentType = new MediaTypeHeaderValue(ContentType(Path.GetExtension(meeting.AudioPath)));

@@ -12,6 +12,12 @@ class FlowSyncClient(private val secureStore: SecureStore) {
     companion object {
         private const val TAG = "FlowSync"
     }
+    private fun nativeRequest(operation: String, server: String) = JSONObject()
+        .put("operation", operation).put("serverUrl", server)
+        .put("token", secureStore.get("flowhub_app_token") ?: JSONObject.NULL)
+
+    private fun nativeError(reply: JSONObject) = "FlowHub: " + reply.optString("error") + " (" + reply.optString("status") + ")"
+
     fun push(serverUrl: String?, deviceId: String, pending: List<OutboxItem>): SyncResult {
         if (serverUrl.isNullOrBlank() || pending.isEmpty()) return SyncResult.NotNeeded
         val endpoint = serverUrl.trimEnd('/') + "/v1/sync/push"
@@ -28,6 +34,12 @@ class FlowSyncClient(private val secureStore: SecureStore) {
                     })
                 }
             })
+        }
+        RustCore.engine(nativeRequest("hub_push", serverUrl).put("push", request))?.let { reply ->
+            if (!reply.optBoolean("ok")) return SyncResult.Failed(nativeError(reply))
+            val ack = reply.getJSONObject("value").optJSONArray("acknowledgedEventIds") ?: JSONArray()
+            val sent = pending.map { it.eventId }.toSet()
+            return SyncResult.Pushed((0 until ack.length()).map { ack.getString(it) }.filter { it in sent }.toSet())
         }
         val connection = openConnection(endpoint)
         return try {
@@ -55,6 +67,7 @@ class FlowSyncClient(private val secureStore: SecureStore) {
             put("platform", platform)
             put("version", version)
         }
+        RustCore.engine(nativeRequest("hub_register", serverUrl).put("device", request))?.let { return it.optBoolean("ok") }
         val connection = openConnection(endpoint)
         return try {
             connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
@@ -83,6 +96,9 @@ class FlowSyncClient(private val secureStore: SecureStore) {
             meeting.transcript?.let { put("transcript", it) }
             put("exportToKnowledge", true)
         }
+        RustCore.engine(nativeRequest("hub_meeting", serverUrl).put("meeting", request))?.let { reply ->
+            return if (reply.optBoolean("ok")) SyncResult.Pushed(emptySet()) else SyncResult.Failed(nativeError(reply))
+        }
         val connection = openConnection(endpoint)
         return try {
             connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
@@ -99,6 +115,11 @@ class FlowSyncClient(private val secureStore: SecureStore) {
     fun uploadMeetingAudio(serverUrl: String?, meeting: MeetingRecord): SyncResult {
         val path = meeting.audioPath?.let(::File) ?: return SyncResult.NotNeeded
         if (!path.isFile || serverUrl.isNullOrBlank()) return SyncResult.NotNeeded
+        RustCore.engine(nativeRequest("hub_audio", serverUrl).put("meetingId", meeting.id)
+            .put("audioPath", path.absolutePath).put("fileName", meeting.audioFileName ?: path.name)
+            .put("sha256", meeting.audioSha256 ?: JSONObject.NULL))?.let { reply ->
+            return if (reply.optBoolean("ok")) SyncResult.Pushed(emptySet()) else SyncResult.Failed(nativeError(reply))
+        }
         val fileName = URLEncoder.encode(meeting.audioFileName ?: path.name, Charsets.UTF_8.name())
         val endpoint = serverUrl.trimEnd('/') + "/v1/meetings/${meeting.id}/audio?filename=$fileName"
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -125,6 +146,7 @@ class FlowSyncClient(private val secureStore: SecureStore) {
 
     fun checkConnection(serverUrl: String?): Boolean {
         if (serverUrl.isNullOrBlank()) return false
+        RustCore.engine(nativeRequest("hub_check", serverUrl))?.let { return it.optBoolean("ok") }
         val endpoint = serverUrl.trimEnd('/') + "/v1/devices"
         return try {
             val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -143,6 +165,14 @@ class FlowSyncClient(private val secureStore: SecureStore) {
 
     fun pull(serverUrl: String?, after: Long, localStore: LocalStore, limit: Int = 500): PullResult {
         if (serverUrl.isNullOrBlank()) return PullResult.NotNeeded
+        RustCore.engine(nativeRequest("hub_pull", serverUrl).put("after", after).put("limit", limit))?.let { reply ->
+            if (!reply.optBoolean("ok")) return PullResult.Failed(nativeError(reply))
+            return try {
+                val array = reply.getJSONArray("value")
+                val cursor = localStore.applyRustEvents(array) ?: return PullResult.Failed("Biblioteca Rust incompatible")
+                PullResult.Applied(array.length(), cursor)
+            } catch (error: Exception) { PullResult.Failed(error.message ?: "No se pudo aplicar la sincronización") }
+        }
         val endpoint = serverUrl.trimEnd('/') + "/v1/sync/pull?after=$after&limit=${limit.coerceIn(1, 2_000)}"
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"

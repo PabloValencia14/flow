@@ -27,6 +27,13 @@ impl HubClient{
         let req=self.http.request(method,self.base.join(path)?);
         Ok(if let Some(token)=&self.token{req.bearer_auth(token)}else{req})
     }
+    pub async fn check(&self)->Result<bool>{
+        self.request(reqwest::Method::GET,"v1/devices")?.send().await?.error_for_status()?;
+        Ok(true)
+    }
+    pub async fn create_meeting(&self,req:&MeetingRequest)->Result<MeetingView>{
+        Ok(self.request(reqwest::Method::POST,"v1/meetings")?.json(req).send().await?.error_for_status()?.json().await?)
+    }
     pub async fn register(&self,device:&DeviceRequest)->Result<DeviceView>{
         Ok(self.request(reqwest::Method::POST,"v1/devices")?.json(device).send().await?.error_for_status()?.json().await?)
     }
@@ -39,15 +46,17 @@ impl HubClient{
     fn audio_url(&self,mid:&str)->Result<Url>{
         let mut url=self.base.clone();url.path_segments_mut().map_err(|_|anyhow::anyhow!("invalid base URL"))?.pop_if_empty().extend(["v1","meetings",mid,"audio"]);Ok(url)
     }
-    pub async fn upload_audio(&self,mid:&str,file:&Path,sha256:Option<&str>)->Result<AudioAssetView>{
+    pub async fn upload_audio(&self,mid:&str,file:&Path,filename:Option<&str>,sha256:Option<&str>)->Result<AudioAssetView>{
         let url=self.audio_url(mid)?;
-        let name=file.file_name().and_then(|s|s.to_str()).context("invalid audio filename")?;
-        let data=tokio::fs::read(file).await?;
-        if data.is_empty(){bail!("empty audio file")}
-        let req=self.http.post(url).query(&[("filename",name)]).header("Content-Type","application/octet-stream");
+        let name=filename.filter(|s|!s.trim().is_empty()).or_else(||file.file_name().and_then(|s|s.to_str())).context("invalid audio filename")?;
+        let data=tokio::fs::File::open(file).await?;
+        let length=data.metadata().await?.len();
+        if length==0{bail!("empty audio file")}
+        let stream=tokio_util::io::ReaderStream::new(data);
+        let req=self.http.post(url).query(&[("filename",name)]).header("Content-Type","application/octet-stream").header("Content-Length",length);
         let req=if let Some(token)=&self.token{req.bearer_auth(token)}else{req};
         let req=if let Some(hash)=sha256{req.header("X-Flow-SHA256",hash)}else{req};
-        Ok(req.body(data).send().await?.error_for_status()?.json().await?)
+        Ok(req.body(reqwest::Body::wrap_stream(stream)).send().await?.error_for_status()?.json().await?)
     }
     // A maximum of 20 pages bounds one synchronization pass. Any unacknowledged
     // local events remain durable; push serverSeq never advances the pull cursor.

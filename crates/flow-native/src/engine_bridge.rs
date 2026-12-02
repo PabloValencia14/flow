@@ -1,4 +1,6 @@
 use super::Options;
+use flow_store::sync::HubClient;
+use flow_core::protocol::{DeviceRequest,SyncPushRequest,MeetingRequest};
 use flow_core::{engines::{Groq,Ollama,CorrectionContext,EngineError},protocol::MeetingSegmentRequest};
 use serde::Deserialize;
 use serde_json::{json,Value};
@@ -18,6 +20,16 @@ struct EngineRequest{
     #[serde(default)]dictionary:Vec<(String,Option<String>)>,
     style_instruction:Option<String>,
     #[serde(default)]segments:Vec<MeetingSegmentRequest>,
+    #[serde(default)]server_url:String,
+    token:Option<String>,
+    device:Option<DeviceRequest>,
+    push:Option<SyncPushRequest>,
+    meeting:Option<MeetingRequest>,
+    #[serde(default)]after:i64,
+    limit:Option<i64>,
+    meeting_id:Option<String>,
+    audio_path:Option<std::path::PathBuf>,
+    sha256:Option<String>,
 }
 static RUNTIME:OnceLock<tokio::runtime::Runtime>=OnceLock::new();
 fn error(e:EngineError)->Value{
@@ -44,6 +56,28 @@ async fn run(req:EngineRequest,audio:Vec<u8>)->Result<Value,EngineError>{
         _=>Err(EngineError::InvalidResponse)
     }
 }
+async fn hub(req:EngineRequest)->Value{
+    let result=async{
+        let client=HubClient::new(&req.server_url,req.token)?;
+        Ok::<Value,anyhow::Error>(match req.operation.as_str(){
+            "hub_check"=>json!(client.check().await?),
+            "hub_register"=>json!(client.register(&req.device.ok_or_else(||anyhow::anyhow!("missing device"))?).await?),
+            "hub_push"=>json!(client.push(&req.push.ok_or_else(||anyhow::anyhow!("missing operations"))?).await?),
+            "hub_pull"=>json!(client.pull(req.after,req.limit.unwrap_or(500)).await?),
+            "hub_meeting"=>json!(client.create_meeting(&req.meeting.ok_or_else(||anyhow::anyhow!("missing meeting"))?).await?),
+            "hub_audio"=>json!(client.upload_audio(req.meeting_id.as_deref().ok_or_else(||anyhow::anyhow!("missing meeting ID"))?,&req.audio_path.ok_or_else(||anyhow::anyhow!("missing audio file"))?,Some(&req.file_name),req.sha256.as_deref()).await?),
+            _=>return Err(anyhow::anyhow!("unknown hub operation"))
+        })
+    }.await;
+    match result{
+        Ok(value)=>json!({"ok":true,"value":value}),
+        Err(e)=>{let status=e.downcast_ref::<reqwest::Error>().and_then(|e|e.status()).map(|s|s.as_u16());json!({"ok":false,"error":"hub_request_failed","status":status})}
+    }
+}
+async fn route(req:EngineRequest,audio:Vec<u8>)->Value{
+    if req.operation.starts_with("hub_"){return hub(req).await}
+    match run(req,audio).await{Ok(value)=>json!({"ok":true,"value":value}),Err(e)=>error(e)}
+}
 async fn wait_cancel(flag:&AtomicBool){
     while !flag.load(Ordering::Acquire){tokio::time::sleep(Duration::from_millis(25)).await;}
 }
@@ -56,7 +90,7 @@ pub fn invoke(input:&str,audio:Vec<u8>,cancel:&AtomicBool)->String{
             tokio::select!{
                 biased;
                 _=wait_cancel(cancel)=>json!({"ok":false,"error":"cancelled"}),
-                result=run(req,audio)=>match result{Ok(value)=>json!({"ok":true,"value":value}),Err(e)=>error(e)}
+                result=route(req,audio)=>result
             }
         })
     });
