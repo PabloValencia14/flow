@@ -19,6 +19,26 @@ internal static class RustCore
     private static extern void flow_job_free(IntPtr job);
     [DllImport("flow_native", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr flow_job_call(IntPtr job, [MarshalAs(UnmanagedType.LPUTF8Str)] string request, byte[] audio, UIntPtr length);
+    [DllImport("flow_native", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int flow_speech_energy([In] byte[] data, UIntPtr length, long startMs, long endMs);
+
+    public static bool TrySpeechEnergy(byte[] data, TimeSpan? start, TimeSpan? end, out bool hasSpeech)
+    {
+        hasSpeech = false;
+        if (_unavailable) return false;
+        try
+        {
+            var result = flow_speech_energy(data, (UIntPtr)data.Length,
+                (long)(start?.TotalMilliseconds ?? 0), (long)(end?.TotalMilliseconds ?? 0));
+            if (result < 0) return false;
+            hasSpeech = result == 1;
+            return true;
+        }
+        catch (DllNotFoundException) { _unavailable = true; return false; }
+        catch (EntryPointNotFoundException) { return false; }
+        catch (BadImageFormatException) { _unavailable = true; return false; }
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static bool _unavailable;
 

@@ -77,6 +77,10 @@ class MeetingSegmentRecorder(
             runCatching { active.stop() }
         }
         activeWorker?.join(3_000)
+        if (activeWorker?.isAlive == true) {
+            runCatching { activeRecorder.release() }
+            activeWorker.join(1_000)
+        }
         check(activeWorker?.isAlive != true) { "El grabador todavía está cerrando el audio; se conservan los segmentos." }
         synchronized(this) {
             runCatching { active.release() }

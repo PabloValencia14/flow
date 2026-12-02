@@ -110,7 +110,7 @@ def run(dotnet, rust):
             assert any(item["eventId"] == "new" for item in events)
             assert {item["meetingId"] for item in body(request(base,"/v1/meetings"))} == {"old-meeting","new-meeting"}
             assert body(request(base,"/v1/meetings/new-meeting/audio",raw=True)) == audio
-        print("FlowHub v1: .NET → Rust → .NET database, idempotency, auth and audio checks passed")
+        print("FlowHub v1: .NET -> Rust -> .NET database, idempotency, auth and audio checks passed")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

@@ -213,30 +213,30 @@ public sealed class AudioCapture : IDisposable
         end -= end % blockAlign;
         if (end - start < blockAlign) return [];
 
-        var raw = snapshot.Raw.AsSpan(start, end - start).ToArray();
-        using var sourceStream = new RawSourceWaveStream(new MemoryStream(raw, writable: false), snapshot.Format);
+        // Use the existing raw buffer without cloning the selected range.
+        using var sourceStream = new RawSourceWaveStream(new MemoryStream(snapshot.Raw, start, end - start, writable: false), snapshot.Format);
         ISampleProvider mono = new MonoDownmixSampleProvider(sourceStream.ToSampleProvider());
         ISampleProvider resampled = mono.WaveFormat.SampleRate == 16_000
             ? mono
             : new WdlResamplingSampleProvider(mono, 16_000);
 
-        var samples = new List<float>();
-        var buffer = new float[4096];
-        int read;
-        while ((read = resampled.Read(buffer, 0, buffer.Length)) > 0)
-            for (var index = 0; index < read; index++) samples.Add(buffer[index]);
-        if (samples.Count == 0) return [];
-
-        var pcm = new byte[samples.Count * sizeof(short)];
-        for (var index = 0; index < samples.Count; index++)
-        {
-            var value = (short)Math.Round(Math.Clamp(samples[index], -1f, 1f) * short.MaxValue);
-            BitConverter.TryWriteBytes(pcm.AsSpan(index * sizeof(short), sizeof(short)), value);
-        }
+        // Stream resampled PCM into the WAV writer. No whole-audio float list
+        // or separate full-size PCM array is needed.
         using var output = new MemoryStream();
+        var buffer = new float[4096];
+        var pcm = new byte[buffer.Length * sizeof(short)];
         using (var writer = new WaveFileWriter(output, new WaveFormat(16_000, 16, 1)))
         {
-            writer.Write(pcm, 0, pcm.Length);
+            int read;
+            while ((read = resampled.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                for (var index = 0; index < read; index++)
+                {
+                    var value = (short)Math.Round(Math.Clamp(buffer[index], -1f, 1f) * short.MaxValue);
+                    BitConverter.TryWriteBytes(pcm.AsSpan(index * sizeof(short), sizeof(short)), value);
+                }
+                writer.Write(pcm, 0, read * sizeof(short));
+            }
         }
         var wav = output.ToArray();
         return wav.Length <= 44 ? [] : wav;
@@ -253,6 +253,7 @@ public sealed class AudioCapture : IDisposable
 
     private static bool TryAnalyzeWaveSpeech(byte[] data, TimeSpan? rangeStart, TimeSpan? rangeEnd, out bool hasSpeech)
     {
+        if (RustCore.TrySpeechEnergy(data, rangeStart, rangeEnd, out hasSpeech)) return true;
         hasSpeech = false;
         if (!TryParsePcm16Wave(data, out var channels, out var sampleRate, out var dataOffset, out var dataLength))
             return false;
@@ -447,19 +448,21 @@ public sealed class AudioCapture : IDisposable
     private sealed class MonoDownmixSampleProvider(ISampleProvider source) : ISampleProvider
     {
         private readonly int _channels = source.WaveFormat.Channels;
+        private float[] _interleaved = [];
         public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(source.WaveFormat.SampleRate, 1);
 
         public int Read(float[] buffer, int offset, int count)
         {
             if (_channels == 1) return source.Read(buffer, offset, count);
-            var interleaved = new float[count * _channels];
-            var sourceRead = source.Read(interleaved, 0, interleaved.Length);
+            var required = checked(count * _channels);
+            if (_interleaved.Length < required) _interleaved = new float[required];
+            var sourceRead = source.Read(_interleaved, 0, required);
             var frames = sourceRead / _channels;
             for (var frame = 0; frame < frames; frame++)
             {
                 var total = 0f;
                 for (var channel = 0; channel < _channels; channel++)
-                    total += interleaved[frame * _channels + channel];
+                    total += _interleaved[frame * _channels + channel];
                 buffer[offset + frame] = total / _channels;
             }
             return frames;

@@ -28,3 +28,12 @@ Servidor: FlowHub/install-flowhub-rust-service.ps1 instala una instancia aislada
 - Las exportaciones de archivos de reunión no son atómicas con SQLite. Puede haber archivos huérfanos después de borrados/interrupciones; falta un mantenimiento seguro.
 - Las pruebas de CI no sustituyen el uso real en MSI/tableta/móvil, la latencia de captura/transcripción con modelos descargados, la revisión visual o la compatibilidad con una copia real de datos del usuario.
 - No se ha hecho merge, release ni despliegue. Mantener el PR en borrador hasta validar el último commit y todos los criterios de acceptance.md.
+
+
+## Decisión sobre UI y audio
+
+Se mantienen WPF y Compose, WASAPI/NAudio y Android AudioRecord: no se ha medido una ventaja suficiente de cambiar a WebView/Tauri, CPAL o AAudio para justificar los riesgos de regresión de accesibilidad, ventanas y micrófono. La integración física con el sistema permanece nativa.
+
+Android: grabación de reuniones por bloques PCM16 hacia un escritor WAV Rust de 64 KiB, con cabecera actualizada al finalizar y publicación mediante rename. El fallback sin biblioteca también escribe por streaming. Los límites de segmento se cuentan por muestras, no por tiempo de reloj. Los .partial no se eliminan automáticamente tras un fallo; recuperar manualmente si es necesario. El archivo completo se sigue leyendo para cada petición individual a Groq, por lo que la reducción afecta a la fase de captura, no a toda la transcripción.
+
+Windows: análisis de energía en Rust por FFI binaria, conversión y remuestreo WASAPI en bloques (se conserva WDL), reutilización de buffer intercalado y supresión de la copia de rango PCM y listas completas. La captura original todavía conserva el audio de una sesión en RAM. Se requiere una medición real de latencia, memoria y calidad de audio para comparar controladores o frameworks; no se atribuyen ganancias de rendimiento medidas a Rust sin datos.

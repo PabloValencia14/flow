@@ -134,3 +134,16 @@ fn job_invoke(input:&str,audio:Vec<u8>,flag:&Arc<AtomicBool>)->String{
 
 #[cfg(target_os="android")]
 mod wave_jni;
+
+/// Return 1 for speech, 0 for no speech, -1 for unsupported format.
+/// # Safety
+/// data must be readable for len bytes throughout the call.
+#[no_mangle]
+pub unsafe extern "C" fn flow_speech_energy(data:*const u8,len:usize,start_ms:i64,end_ms:i64)->i32{
+    if data.is_null()||len>isize::MAX as usize{return -1}
+    let bytes=unsafe{std::slice::from_raw_parts(data,len)};
+    std::panic::catch_unwind(||{
+        let range=(end_ms>start_ms).then_some((start_ms,end_ms));
+        match flow_core::audio::speech_energy(bytes,range){Some(true)=>1,Some(false)=>0,None=>-1}
+    }).unwrap_or(-1)
+}

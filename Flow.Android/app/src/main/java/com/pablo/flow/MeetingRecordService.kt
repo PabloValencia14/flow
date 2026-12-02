@@ -59,7 +59,7 @@ class MeetingRecordService : Service() {
     }
 
     private fun startMeeting(intent: Intent) {
-        if (recorder?.isRecording() == true) return
+        if (stopping || recorder?.isRecording() == true) return
         meetingId = intent.getStringExtra(EXTRA_MEETING_ID) ?: java.util.UUID.randomUUID().toString()
         meetingTitle = intent.getStringExtra(EXTRA_TITLE)?.trim().takeUnless { it.isNullOrEmpty() } ?: "Reunión sin título"
         startedAtMs = System.currentTimeMillis()
@@ -189,18 +189,24 @@ class MeetingRecordService : Service() {
     }
 
     private fun cancelMeeting() {
+        if (stopping) return
+        stopping = true
         handler.removeCallbacks(timer)
         val cancelledId = meetingId
         executor.execute {
-            // Do not remove the directory while the recording thread still owns it.
-            if (runCatching { recorder?.stop() }.isSuccess) {
+            try {
+                // Wait for the worker to release its files before deletion.
+                recorder?.stop()
                 cancelledId?.let { File(filesDir, "meetings/$it").deleteRecursively() }
+            } catch (error: Exception) {
+                FlowMeetingState.status = error.message ?: "No se pudo cerrar el grabador; audio conservado."
+            } finally {
+                FlowMeetingState.isActive = false
+                FlowMeetingState.audioLevel = 0f
+                notifyMeetingTileState()
+                stopSelf()
             }
         }
-        FlowMeetingState.isActive = false
-        FlowMeetingState.audioLevel = 0f
-        notifyMeetingTileState()
-        stopSelf()
     }
 
     private fun notifyMeetingTileState() {
