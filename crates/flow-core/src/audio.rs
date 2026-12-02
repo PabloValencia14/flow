@@ -1,7 +1,7 @@
 //! PCM16 speech-energy checks ported from AudioCapture.cs. None means unsupported WAV.
 fn u16_at(b:&[u8],i:usize)->Option<u16>{Some(u16::from_le_bytes(b.get(i..i+2)?.try_into().ok()?))}
 fn u32_at(b:&[u8],i:usize)->Option<u32>{Some(u32::from_le_bytes(b.get(i..i+4)?.try_into().ok()?))}
-fn pcm(data:&[u8])->Option<(usize,usize,&[u8])>{
+pub(crate) fn pcm(data:&[u8])->Option<(usize,usize,&[u8])>{
     if data.len()<44 || data.get(..4)?!=b"RIFF" || data.get(8..12)?!=b"WAVE"{return None}
     let mut format=None;
     let mut cursor=12usize;

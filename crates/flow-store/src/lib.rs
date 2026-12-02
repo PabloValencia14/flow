@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::{Value,json};
 use std::{path::Path, time::Duration};
 use uuid::Uuid;
+pub mod sync;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Layout{Windows,Android}
@@ -100,6 +101,8 @@ impl LocalStore{
 pub struct Statistics{pub total_words:i64,pub words_today:i64,pub total_duration_seconds:f64,pub total_dictations:i64,pub day_streak:i64,pub average_wpm:i64,pub minutes_saved:f64}
 fn enqueue(c:&Connection,layout:Layout,eid:&str,entity:&str,id:&str,op:&str,p:&Value)->Result<()>{
     let created=match layout{Layout::Windows=>now(),Layout::Android=>Utc::now().timestamp_millis().to_string()};
+    let mut p=p.clone();
+    if let Some(obj)=p.as_object_mut(){for key in ["audioPath","audio_path","audio","wav","apiKey","token","groqApiKey","flowhubAppToken"]{obj.remove(key);}}
     c.execute("INSERT INTO sync_outbox(event_id,entity,entity_id,operation,payload_json,created_at) VALUES (?1,?2,?3,?4,?5,?6)",params![eid,entity,id,op,p.to_string(),created])?;Ok(())
 }
 fn sequence(c:&Connection)->Result<i64>{Ok(c.query_row("SELECT value FROM sync_state WHERE key='server_seq'",[],|r|r.get::<_,String>(0)).optional()?.and_then(|s|s.parse().ok()).unwrap_or(0))}
