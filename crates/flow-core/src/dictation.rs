@@ -1,0 +1,140 @@
+//! Shared deterministic text processing, ported from Flow.Windows.
+use fancy_regex::Regex;
+use std::sync::LazyLock;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+static ELLIPSIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?:\.{3,}|…+)"#).expect("Ellipsis regex"));
+static HESITATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?<!\p{L})(?:eh+|em+|mm+|mmm+|hmm+|eee+)(?!\p{L})"#).expect("Hesitation regex"));
+static REPEATED_PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([,;:])\s*\1+"#).expect("RepeatedPunctuation regex"));
+static SPACE_BEFORE_PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\s+([,.;:!?])"#).expect("SpaceBeforePunctuation regex"));
+static MANY_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[ \t]{2,}"#).expect("ManySpaces regex"));
+static MANY_LINE_BREAKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\n{3,}"#).expect("ManyLineBreaks regex"));
+static ADJACENT_REPEATED_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?<!\p{L})(?P<word>[\p{L}\p{N}]+)[ \t]+\k<word>(?!\p{L})"#).expect("AdjacentRepeatedWord regex"));
+static MODEL_WRAPPER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)^\s*(?:```(?:text|plaintext)?\s*)?(?:texto final|respuesta)\s*:\s*|\s*```\s*$"#).expect("ModelWrapper regex"));
+static ASSISTANT_REPLY_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)^\s*(?:aquí tienes(?: la corrección| el texto)?|te dejo(?: la corrección| el texto)?|he corregido|(?:texto|resultado) (?:corregido|editado|final)\s*(?:es|:)|la (?:transcripción|corrección)(?: final| corregida)?\s*(?:es|:)|este es el texto(?: final| corregido)?\s*(?:es|:)|(?:por supuesto|claro)[,!:.]\s*(?:aquí|te|la (?:transcripción|corrección)|el texto)|lo siento[,!:]|como (?:ia|modelo)|espero que)\b"#).expect("AssistantReplyPrefix regex"));
+static ASSISTANT_REPLY_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?im)^\s*(?:aquí tienes(?: la corrección| el texto)?|te dejo(?: la corrección| el texto)?|he corregido|(?:texto|resultado) (?:corregido|editado|final)\s*(?:es|:)|la (?:transcripción|corrección)(?: final| corregida)?\s*(?:es|:)|este es el texto(?: final| corregido)?\s*(?:es|:)|nota\s*:|explicación\s*:|si quieres que|espero que)"#).expect("AssistantReplyMarker regex"));
+static REASONING_OR_STRUCTURED_REPLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)^\s*(?:analysis|reasoning|thoughts?)\s*:|^\s*<(?:analysis|reasoning|final|answer)\b|^\s*[\{\[]"#).expect("ReasoningOrStructuredReply regex"));
+static CODE_FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)```(?:text|plaintext)?"#).expect("CodeFence regex"));
+static BRACKETED_STAGE_NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*(?:\[[^\]]+\]|\([^)]+\)|\*[^*]+\*|♪[^♪]*♪|[.…,;:!?¡¿\-—\s]+)\s*$"#).expect("BracketedStageNote regex"));
+static EMBEDDED_ASR_ARTIFACT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?im)(?:^|(?<=[\s.!?]))(?:dictado breve en español de españa\.?|transcribe literalmente las palabras pronunciadas\.?|gracias por ver (?:el|este|mi) v[íi]deo\.?|subt[íi]tulos (?:realizados )?por[^.\n]*\.?)\s*$"#).expect("EmbeddedAsrArtifact regex"));
+const ALWAYS_HALLUCINATED_KEYS: &[&str] = &["transcribe literalmente las palabras pronunciadas", "dictado breve en espanol de espana", "dictado breve en espanol de espana transcribe literalmente las palabras pronunciadas", "gracias por ver el video", "gracias por ver este video", "gracias por ver mi video", "gracias por ver el proximo video", "gracias por vernos", "gracias por mirar", "gracias por ver", "suscribete al canal", "suscribete", "no olvides suscribirte", "dale a like", "dale like y suscribete", "dale me gusta y suscribete", "fin de la transcripcion", "amara org", "subtitulos realizados por la comunidad de amara org", "thank you for watching", "thanks for watching", "please subscribe"];
+const HALLUCINATED_PREFIXES: &[&str] = &["subtitulos realizados por", "subtitulos por", "subtitulado por", "traducido por", "subtitles by", "subtitled by"];
+const SILENCE_PRONE_CLOSING_KEYS: &[&str] = &["gracias", "muchas gracias", "de nada", "hasta la proxima", "nos vemos en el proximo video", "thank you", "thanks"];
+
+#[derive(Clone, Debug)]
+pub struct CorrectionOptions {
+    pub remove_fillers: bool,
+    pub remove_repetitions: bool,
+    pub resolve_self_corrections: bool,
+    pub format_text: bool,
+}
+impl Default for CorrectionOptions {
+    fn default() -> Self {
+        Self { remove_fillers: true, remove_repetitions: true, resolve_self_corrections: true, format_text: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AsrConfidence {
+    pub no_speech_probability: Option<f64>,
+    pub avg_log_prob: Option<f64>,
+    pub compression_ratio: Option<f64>,
+    pub token_probability: Option<f64>,
+}
+
+fn matches(re: &Regex, text: &str) -> bool {
+    re.is_match(text).unwrap_or(false)
+}
+fn normalize(text: &str) -> String {
+    let spaces = MANY_SPACES.replace_all(text, " ");
+    let lines = spaces.split('\n').map(str::trim).collect::<Vec<_>>().join("\n");
+    MANY_LINE_BREAKS.replace_all(&lines, "\n\n").trim().to_owned()
+}
+fn line_endings(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+fn stutters(mut text: String) -> String {
+    for _ in 0..3 {
+        let next = ADJACENT_REPEATED_WORD.replace_all(&text, "${word}").into_owned();
+        if next == text { break; }
+        text = next;
+    }
+    text
+}
+fn cleanup(mut text: String, options: &CorrectionOptions) -> String {
+    if options.remove_fillers {
+        text = ELLIPSIS.replace_all(&text, " ").into_owned();
+        text = HESITATION.replace_all(&text, " ").into_owned();
+    }
+    if options.remove_repetitions { text = stutters(text); }
+    text
+}
+pub fn prepare_for_correction(text: &str, options: &CorrectionOptions) -> String {
+    normalize(&cleanup(line_endings(text), options))
+}
+pub fn clean_final(text: &str, options: &CorrectionOptions) -> String {
+    let text = line_endings(text);
+    let text = MODEL_WRAPPER.replace_all(&text, " ");
+    let text = CODE_FENCE.replace_all(&text, " ");
+    let text = cleanup(text.into_owned(), options);
+    let text = REPEATED_PUNCTUATION.replace_all(&text, "$1");
+    let text = SPACE_BEFORE_PUNCTUATION.replace_all(&text, "$1");
+    normalize(&text).trim_matches([' ', '\t', ',', ';', ':']).to_owned()
+}
+pub fn try_accept_model_correction(original: &str, candidate: &str, options: &CorrectionOptions) -> Option<String> {
+    let candidate = candidate.trim();
+    if candidate.is_empty() || matches(&REASONING_OR_STRUCTURED_REPLY, candidate) { return None; }
+    let cleaned = clean_final(candidate, options);
+    if cleaned.is_empty() { return None; }
+    for re in [&*ASSISTANT_REPLY_PREFIX, &*ASSISTANT_REPLY_MARKER] {
+        if matches(re, &cleaned) && !matches(re, original.trim()) { return None; }
+    }
+    let max = 1200usize.max(original.encode_utf16().count().saturating_mul(4));
+    (cleaned.encode_utf16().count() <= max).then_some(cleaned)
+}
+pub fn expand_snippets(text: &str, snippets: &[(&str, &str)]) -> String {
+    if text.trim().is_empty() || snippets.is_empty() { return text.to_owned(); }
+    let mut valid = snippets.iter().filter(|(trigger, expansion)| !trigger.trim().is_empty() && !expansion.trim().is_empty()).collect::<Vec<_>>();
+    valid.sort_by_key(|(trigger, _)| std::cmp::Reverse(trigger.encode_utf16().count()));
+    let mut expanded = text.to_owned();
+    for (trigger, expansion) in valid {
+        let re = Regex::new(&format!(r"(?i)(?<!\p{{L}}){}(?!\p{{L}})", regex::escape(trigger.trim()))).expect("escaped trigger");
+        expanded = re.replace_all(&expanded, fancy_regex::NoExpand(expansion.trim())).into_owned();
+    }
+    normalize(&expanded)
+}
+fn hallucination_key(text: &str) -> String {
+    let mut key = String::new();
+    let mut pending = false;
+    for ch in text.nfkd().filter(|&ch| !is_combining_mark(ch)) {
+        if ch.is_alphanumeric() {
+            if pending && !key.is_empty() { key.push(' '); }
+            key.extend(ch.to_lowercase());
+            pending = false;
+        } else if !key.is_empty() { pending = true; }
+    }
+    key
+}
+pub fn clean_asr_segment_text(raw: &str, confidence: AsrConfidence) -> String {
+    let mut text = raw.trim().to_owned();
+    if text.is_empty() || matches(&BRACKETED_STAGE_NOTE, &text) { return String::new(); }
+    let AsrConfidence { no_speech_probability: ns, avg_log_prob: log, compression_ratio: ratio, token_probability: token } = confidence;
+    if ns.is_some_and(|x| x >= 0.60) || (ns.is_some_and(|x| x >= 0.40) && log.is_some_and(|x| x < -0.80)) || log.is_some_and(|x| x < -1.25) || ratio.is_some_and(|x| x >= 2.40) { return String::new(); }
+    for _ in 0..3 {
+        let next = EMBEDDED_ASR_ARTIFACT.replace_all(&text, "").trim().to_owned();
+        if next == text { break; }
+        text = next;
+    }
+    let key = hallucination_key(&text);
+    if key.is_empty() || ALWAYS_HALLUCINATED_KEYS.contains(&key.as_str()) || HALLUCINATED_PREFIXES.iter().any(|prefix| key.starts_with(*prefix)) { return String::new(); }
+    if SILENCE_PRONE_CLOSING_KEYS.contains(&key.as_str()) && (ns.is_some_and(|x| x >= 0.20) || log.is_some_and(|x| x < -0.45) || token.is_some_and(|x| x > 0.0 && x < 0.60)) { return String::new(); }
+    text
+}
+pub fn remove_asr_artifacts(text: &str) -> String {
+    clean_asr_segment_text(text, AsrConfidence::default())
+}
+pub fn needs_audio_energy_confirmation(text: &str, confidence: AsrConfidence) -> bool {
+    confidence.no_speech_probability.is_some_and(|x| x >= 0.25)
+        || confidence.avg_log_prob.is_some_and(|x| x < -0.55)
+        || SILENCE_PRONE_CLOSING_KEYS.contains(&hallucination_key(text).as_str())
+}
