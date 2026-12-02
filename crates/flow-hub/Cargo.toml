@@ -22,3 +22,6 @@ tempfile = "3"
 futures-util = "0.3"
 
 [dev-dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8.1"

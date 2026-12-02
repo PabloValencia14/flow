@@ -1,4 +1,6 @@
 mod store;
+#[cfg(windows)]
+mod windows_service_host;
 use axum::{body::Body, extract::{ Path, Query, Request, State, ws::{WebSocketUpgrade,Message}}, http::{StatusCode,header}, middleware::{self,Next}, response::{IntoResponse,Response}, routing::{get,post}, Json,Router};
 use flow_core::protocol::*;
 use serde::Deserialize;
@@ -119,10 +121,17 @@ async fn websocket(State(a):State<App>,ws:WebSocketUpgrade)->Response{
 fn setting(config:&Value,env:&str,key:&str,default:impl FnOnce()->String)->String{
     std::env::var(env).ok().or_else(||config.get("FlowHub")?.get(key)?.as_str().map(str::to_owned)).unwrap_or_else(default)
 }
-#[tokio::main]
-async fn main()->anyhow::Result<()>{
+fn main()->anyhow::Result<()>{
+    let args:Vec<String>=std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s|s=="--service"){
+        #[cfg(windows)] {return windows_service_host::dispatch(args.get(1).map(String::as_str).unwrap_or("FlowHub"));}
+        #[cfg(not(windows))] {anyhow::bail!("Windows service mode is only available on Windows");}
+    }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(async{let _=tokio::signal::ctrl_c().await;},||Ok(())))
+}
+async fn serve(shutdown:impl std::future::Future<Output=()>+Send+'static,ready:impl FnOnce()->anyhow::Result<()>)->anyhow::Result<()>{
     let exe=std::env::current_exe()?.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
-    let config=std::fs::read("appsettings.json").or_else(|_|std::fs::read(exe.join("appsettings.json"))).ok().map(|x|serde_json::from_slice::<Value>(&x)).transpose()?.unwrap_or(Value::Null);
+    let config=std::fs::read(exe.join("appsettings.json")).or_else(|_|std::fs::read("appsettings.json")).ok().map(|x|serde_json::from_slice::<Value>(&x)).transpose()?.unwrap_or(Value::Null);
     let root=PathBuf::from(setting(&config,"FLOW_HUB_DATA_ROOT","DataRoot",||exe.join("data").to_string_lossy().into_owned()));
     let knowledge=PathBuf::from(setting(&config,"FLOW_HUB_KNOWLEDGE_ROOT","KnowledgeRoot",||root.join("knowledge-export").to_string_lossy().into_owned()));
     let database=PathBuf::from(setting(&config,"FLOW_HUB_DATABASE","Database",||root.join("flow.db").to_string_lossy().into_owned()));
@@ -136,7 +145,19 @@ async fn main()->anyhow::Result<()>{
     let app=router(state);
     let listener=tokio::net::TcpListener::bind(&address).await?;
     println!("FlowHub Rust listening on {}",listener.local_addr()?);
-    axum::serve(listener,app).with_graceful_shutdown(async{let _=tokio::signal::ctrl_c().await;}).await?;
+    ready()?;
+    let (stopping,mut stopped)=tokio::sync::watch::channel(false);
+    let server=axum::serve(listener,app).with_graceful_shutdown(async move{shutdown.await;let _=stopping.send(true);});
+    let mut server=Box::pin(std::future::IntoFuture::into_future(server));
+    tokio::select!{
+        result=&mut server=>result?,
+        _=stopped.changed()=>{
+            match tokio::time::timeout(std::time::Duration::from_secs(10),&mut server).await{
+                Ok(result)=>result?,
+                Err(_)=>eprintln!("FlowHub grace period expired; closing listener")
+            }
+        }
+    }
     Ok(())
 }
 
