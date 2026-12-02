@@ -36,12 +36,15 @@ class FlowSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 when (val result = sync.push(serverUrl, preferences.deviceId, pending)) {
                     is SyncResult.Pushed -> {
                         localStore.remove(result.acknowledgedEventIds)
+                        if (!result.acknowledgedEventIds.containsAll(pending.map { it.eventId })) return@withContext Result.retry()
                     }
                     is SyncResult.Failed -> return@withContext Result.retry()
                     SyncResult.NotNeeded -> Unit
                 }
             }
-            localStore.unsyncedMeetings(20).forEach { meeting ->
+            // A meeting can only upload audio once its corresponding event has been acknowledged.
+            val pendingMeetingIds = localStore.pending(500).filter { it.entity == "meetings" }.map { it.entityId }.toSet()
+            localStore.unsyncedMeetings(20).filterNot { it.id in pendingMeetingIds }.forEach { meeting ->
                 when (sync.uploadMeetingAudio(serverUrl, meeting)) {
                     is SyncResult.Pushed, SyncResult.NotNeeded -> localStore.markMeetingSynced(meeting.id)
                     is SyncResult.Failed -> return@withContext Result.retry()

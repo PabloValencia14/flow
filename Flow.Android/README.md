@@ -9,6 +9,13 @@ y el SDK de Android configurado, la APK de depuración se genera con:
 .\gradlew.bat test assembleDebug lintDebug --console=plain
 ```
 
+Para generar la compilación híbrida (Rust + Compose), utiliza `./build-rust.ps1`
+desde PowerShell con el SDK/NDK configurado, Rust y cargo-ndk. El script compila
+las bibliotecas arm64-v8a y x86_64 antes de ejecutar Gradle. `-Release` genera
+el artefacto release (requiere firma propia para distribuirlo). Un release sin
+las bibliotecas JNI se rechaza; la compilación debug sin Rust queda disponible
+para diagnóstico. CI ejecuta pruebas instrumentadas del puente Rust en emulador.
+
 El resultado queda en `app/build/outputs/apk/debug/app-debug.apk`. El `test`
 actual no tiene fuentes de pruebas unitarias todavía; `lintDebug` sí valida el
 código y el manifiesto antes de instalar.

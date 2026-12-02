@@ -50,7 +50,7 @@ class FlowSyncClient(private val secureStore: SecureStore) {
             val acknowledged = JSONObject(response).optJSONArray("acknowledgedEventIds")
                 ?.let { array -> (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }.toSet() }
                 .orEmpty()
-            SyncResult.Pushed(acknowledged)
+            SyncResult.Pushed(acknowledged.intersect(pending.map { it.eventId }.toSet()))
         } catch (error: Exception) {
             SyncResult.Failed(error.message ?: "FlowHub no disponible")
         } finally {
@@ -114,7 +114,8 @@ class FlowSyncClient(private val secureStore: SecureStore) {
 
     fun uploadMeetingAudio(serverUrl: String?, meeting: MeetingRecord): SyncResult {
         val path = meeting.audioPath?.let(::File) ?: return SyncResult.NotNeeded
-        if (!path.isFile || serverUrl.isNullOrBlank()) return SyncResult.NotNeeded
+        if (serverUrl.isNullOrBlank()) return SyncResult.NotNeeded
+        if (!path.isFile) return SyncResult.Failed("Falta el archivo local de audio de la reunión.")
         RustCore.engine(nativeRequest("hub_audio", serverUrl).put("meetingId", meeting.id)
             .put("audioPath", path.absolutePath).put("fileName", meeting.audioFileName ?: path.name)
             .put("sha256", meeting.audioSha256 ?: JSONObject.NULL))?.let { reply ->

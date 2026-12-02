@@ -485,7 +485,7 @@ public sealed class LocalOutbox
     }
 
     public async Task<List<MeetingHistoryItem>> GetMeetingsWithAudioAsync(int limit = 100)
-        => (await GetMeetingsAsync(limit)).Where(item => !item.IsSynced && !string.IsNullOrWhiteSpace(item.AudioPath) && File.Exists(item.AudioPath)).ToList();
+        => (await GetMeetingsAsync(limit)).Where(item => !item.IsSynced && !string.IsNullOrWhiteSpace(item.AudioPath)).ToList();
 
     private static MeetingHistoryItem ReadMeeting(SqliteDataReader reader)
     {

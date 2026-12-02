@@ -58,3 +58,16 @@ dependencies {
     // Debug
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+
+// Keep debug-only fallback available for legacy troubleshooting, but never
+// produce a release APK which silently omits the Rust engine.
+val verifyRustRelease by tasks.registering {
+    doLast {
+        for (abi in listOf("arm64-v8a", "x86_64")) {
+            val library = layout.projectDirectory.file("src/main/jniLibs/$abi/libflow_native.so").asFile
+            check(library.isFile && library.length() > 0) { "Falta $library; ejecuta build-rust.ps1 antes de empaquetar." }
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(verifyRustRelease) }

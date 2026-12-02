@@ -974,7 +974,8 @@ public sealed class FlowClient : IAsyncDisposable
 
     private async Task<string?> UploadMeetingAudioAsync(string server, MeetingHistoryItem meeting, string? token)
     {
-        if (string.IsNullOrWhiteSpace(meeting.AudioPath) || !File.Exists(meeting.AudioPath)) return null;
+        if (string.IsNullOrWhiteSpace(meeting.AudioPath)) return null;
+        if (!File.Exists(meeting.AudioPath)) return "Falta el archivo local de audio de la reunión.";
         try
         {
             var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_audio", serverUrl = server, token, meetingId = meeting.Id, audioPath = meeting.AudioPath, fileName = meeting.AudioFileName ?? Path.GetFileName(meeting.AudioPath), sha256 = meeting.AudioSha256 }, null, CancellationToken.None);
