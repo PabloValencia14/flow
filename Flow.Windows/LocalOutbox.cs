@@ -196,6 +196,7 @@ public sealed class LocalOutbox
     #region Sync Outbox
     public async Task EnqueueAsync(string entity, string entityId, string operation, object payload, string? eventId = null)
     {
+        if (RustCore.TryInvoke<string>(new { operation = "store_enqueue", database = DatabasePath, layout = "windows", entity, entityId, mutation = operation, payload, eventId }, out _, strict: true)) return;
         eventId ??= Guid.NewGuid().ToString();
         var payloadJson = JsonSerializer.Serialize(payload, JsonDefaults.Options);
         await using var connection = Open();
@@ -213,6 +214,7 @@ public sealed class LocalOutbox
 
     public async Task<List<PendingOperation>> PendingAsync(int limit = 100)
     {
+        if (RustCore.TryInvoke<List<PendingOperation>>(new { operation = "store_pending", database = DatabasePath, layout = "windows", limit }, out var native, strict: true)) return native;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -257,6 +259,7 @@ public sealed class LocalOutbox
 
     public async Task SetServerSequenceAsync(long sequence)
     {
+        if (RustCore.TryInvoke<bool>(new { operation = "store_set_sequence", database = DatabasePath, layout = "windows", sequence }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -402,6 +405,7 @@ public sealed class LocalOutbox
     #region Meetings
     public async Task<List<MeetingHistoryItem>> GetMeetingsAsync(int limit = 100)
     {
+        if (RustCore.TryInvoke<List<MeetingHistoryItem>>(new { operation = "store_meetings", database = DatabasePath, layout = "windows", limit }, out var native, strict: true)) return native;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -418,6 +422,7 @@ public sealed class LocalOutbox
 
     public async Task SaveMeetingAsync(MeetingHistoryItem meeting, bool synced = false)
     {
+        if (RustCore.TryInvoke<bool>(new { operation = "store_save_meeting", database = DatabasePath, layout = "windows", entityId = meeting.Id, payload = meeting, synced }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -462,6 +467,7 @@ public sealed class LocalOutbox
 
     private async Task SetMeetingSyncStateAsync(string id, bool synced)
     {
+        if (RustCore.TryInvoke<bool>(new { operation = "store_mark_meeting", database = DatabasePath, layout = "windows", entityId = id, synced }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -518,6 +524,7 @@ public sealed class LocalOutbox
 
     public async Task<List<DictationHistoryItem>> GetHistoryAsync(string? filter = null, string? category = null, int limit = 100)
     {
+        if (RustCore.TryInvoke<List<DictationHistoryItem>>(new { operation = "store_history", database = DatabasePath, layout = "windows", filter, category, limit }, out var native, strict: true)) return native;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -562,6 +569,7 @@ public sealed class LocalOutbox
 
     public async Task ToggleFavoriteAsync(string id)
     {
+        if (RustCore.TryInvoke<bool>(new { operation = "store_favorite", database = DatabasePath, layout = "windows", entityId = id }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -585,6 +593,7 @@ public sealed class LocalOutbox
 
     public async Task ClearAllHistoryAsync()
     {
+        if (RustCore.TryInvoke<bool>(new { operation = "store_clear_history", database = DatabasePath, layout = "windows" }, out _, strict: true)) return;
         var ids = new List<string>();
         await using (var connection = Open())
         {
@@ -657,6 +666,7 @@ public sealed class LocalOutbox
     #region Dictionary / Vocabulary
     public async Task<List<DictionaryEntryItem>> GetDictionaryEntriesAsync(string? filter = null)
     {
+        if (RustCore.TryInvoke<List<DictionaryEntryItem>>(new { operation = "store_dictionary", database = DatabasePath, layout = "windows", filter }, out var native, strict: true)) return native;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -693,6 +703,7 @@ public sealed class LocalOutbox
         var normalizedReplacement = replacement?.Trim();
         var normalizedCategory = category?.Trim() ?? "General";
         var createdAt = DateTimeOffset.UtcNow;
+        if (RustCore.TryInvoke<string>(new { operation = "store_write", database = DatabasePath, layout = "windows", entity = "dictionary", entityId = id, mutation = "upsert", payload = new { id, word = normalizedWord, replacement = normalizedReplacement, category = normalizedCategory, createdAt } }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -708,6 +719,7 @@ public sealed class LocalOutbox
 
     public async Task DeleteDictionaryEntryAsync(string id)
     {
+        if (RustCore.TryInvoke<string>(new { operation = "store_write", database = DatabasePath, layout = "windows", entity = "dictionary", entityId = id, mutation = "delete", payload = new { id } }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -721,6 +733,7 @@ public sealed class LocalOutbox
     #region Snippets (Voice Text Expansion)
     public async Task<List<SnippetItem>> GetSnippetsAsync(string? filter = null)
     {
+        if (RustCore.TryInvoke<List<SnippetItem>>(new { operation = "store_snippets", database = DatabasePath, layout = "windows", filter }, out var native, strict: true)) return native;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -762,6 +775,7 @@ public sealed class LocalOutbox
         var normalizedExpansion = expansion.Trim();
         var normalizedCategory = category?.Trim() ?? "General";
         var createdAt = DateTimeOffset.UtcNow;
+        if (RustCore.TryInvoke<string>(new { operation = "store_write", database = DatabasePath, layout = "windows", entity = "snippets", entityId = id, mutation = "upsert", payload = new { id, trigger = normalizedTrigger, expansion = normalizedExpansion, category = normalizedCategory, createdAt } }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -777,6 +791,7 @@ public sealed class LocalOutbox
 
     public async Task DeleteSnippetAsync(string id)
     {
+        if (RustCore.TryInvoke<string>(new { operation = "store_write", database = DatabasePath, layout = "windows", entity = "snippets", entityId = id, mutation = "delete", payload = new { id } }, out _, strict: true)) return;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -790,6 +805,7 @@ public sealed class LocalOutbox
     #region App Settings
     public async Task<string?> GetSettingAsync(string key, string? defaultValue = null)
     {
+        if (RustCore.TryInvoke<string?>(new { operation = "store_setting", database = DatabasePath, layout = "windows", key }, out var native, strict: true)) return native ?? defaultValue;
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -802,6 +818,7 @@ public sealed class LocalOutbox
     public async Task SetSettingAsync(string key, string value)
     {
         if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("La clave no puede estar vacía.", nameof(key));
+        if (RustCore.TryInvoke<bool>(new { operation = "store_set_settings", database = DatabasePath, layout = "windows", payload = new[] { new { key, value = value ?? string.Empty } }, sync = false }, out _, strict: true)) return;
 
         // Every preference uses the same serialized transaction. This matters
         // because WPF event handlers are async void and a theme/microphone
@@ -828,6 +845,8 @@ public sealed class LocalOutbox
 
     public async Task<List<(string Key, string Value)>> GetSyncableSettingsAsync()
     {
+        if (RustCore.TryInvoke<List<JsonElement>>(new { operation = "store_settings", database = DatabasePath, layout = "windows" }, out var native, strict: true))
+            return native.Select(item => (item.GetProperty("key").GetString()!, item.GetProperty("value").GetString()!)).ToList();
         await using var connection = Open();
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -866,6 +885,7 @@ public sealed class LocalOutbox
     public async Task RemoveSettingAsync(string key)
     {
         if (string.IsNullOrWhiteSpace(key)) return;
+        if (RustCore.TryInvoke<bool>(new { operation = "store_remove_setting", database = DatabasePath, layout = "windows", key }, out _, strict: true)) return;
 
         await _settingsWriteLock.WaitAsync();
         try
@@ -931,6 +951,7 @@ public sealed class LocalOutbox
             .Select(item => (item.Key, item.Value ?? string.Empty))
             .ToArray();
         if (values.Length == 0) return;
+        if (RustCore.TryInvoke<bool>(new { operation = "store_set_settings", database = DatabasePath, layout = "windows", payload = values.Select(item => new { key = item.Key, value = item.Value }).ToArray(), sync = true }, out _, strict: true)) return;
 
         await _settingsWriteLock.WaitAsync();
         try

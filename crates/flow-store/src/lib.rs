@@ -9,6 +9,7 @@ use serde_json::{Value,json};
 use std::{path::Path, time::Duration};
 use uuid::Uuid;
 pub mod sync;
+mod client_queries;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Layout{Windows,Android}

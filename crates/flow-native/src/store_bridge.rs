@@ -15,12 +15,31 @@ struct Request{
     #[serde(default)]ids:Vec<String>,
     #[serde(default)]key:String,
     #[serde(default)]value:String,
+    filter:Option<String>,category:Option<String>,limit:Option<i64>,event_id:Option<String>,
+    #[serde(default)]synced:bool,
+    #[serde(default)]unsynced:bool,
+    #[serde(default)]sequence:i64,
+    #[serde(default)]sync:bool,
 }
 pub fn dispatch(input:Value)->Result<Value,String>{
     let req:Request=serde_json::from_value(input).map_err(|_|"invalid request".to_owned())?;
     let layout=match req.layout.as_str(){"windows"=>Layout::Windows,"android"=>Layout::Android,_=>return Err("invalid layout".into())};
     let mut store=LocalStore::open(&req.database,layout).map_err(|_|"database error".to_owned())?;
     let result=match req.operation.as_str(){
+        "store_pending"=>store.pending_records(req.limit.unwrap_or(100)).map(|v|json!(v)),
+        "store_history"=>store.history(req.filter.as_deref(),req.category.as_deref(),req.limit.unwrap_or(100)).map(|v|json!(v)),
+        "store_dictionary"=>store.vocabulary(false,req.filter.as_deref()).map(|v|json!(v)),
+        "store_snippets"=>store.vocabulary(true,req.filter.as_deref()).map(|v|json!(v)),
+        "store_meetings"=>store.meeting_records(req.limit.unwrap_or(100),req.unsynced).map(|v|json!(v)),
+        "store_enqueue"=>store.enqueue_with_id(&req.entity,&req.entity_id,&req.mutation,&req.payload,req.event_id.as_deref()).map(|v|json!(v)),
+        "store_set_sequence"=>store.set_sequence(req.sequence).map(|()|json!(true)),
+        "store_mark_meeting"=>store.mark_meeting(&req.entity_id,req.synced).map(|()|json!(true)),
+        "store_save_meeting"=>store.save_meeting(&req.entity_id,&req.payload,req.synced).map(|()|json!(true)),
+        "store_favorite"=>store.toggle_favorite(&req.entity_id).map(|()|json!(true)),
+        "store_clear_history"=>store.clear_history().map(|()|json!(true)),
+        "store_settings"=>store.settings().map(|v|json!(v)),
+        "store_set_settings"=>store.set_settings(&req.payload,req.sync).map(|()|json!(true)),
+        "store_remove_setting"=>store.remove_setting(&req.key).map(|()|json!(true)),
         "store_write"=>store.write_local(&req.entity,&req.entity_id,&req.mutation,&req.payload).map(|id|json!(id)),
         "store_apply"=>store.apply_events(&req.events).map(|seq|json!(seq)),
         "store_ack"=>store.acknowledge(&req.ids).map(|count|json!(count)),

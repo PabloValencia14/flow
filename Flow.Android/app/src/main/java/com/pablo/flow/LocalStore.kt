@@ -21,6 +21,23 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
         if (oldVersion < 4) addMeetingMetadataColumns(db)
     }
 
+    private fun nativeRequest(operation: String) = JSONObject().put("operation", operation)
+        .put("database", writableDatabase.path).put("layout", "android")
+
+    private fun records(operation: String, limit: Int = 100, unsynced: Boolean = false): List<JSONObject>? =
+        RustCore.store(nativeRequest(operation).put("limit", limit).put("unsynced", unsynced))?.getJSONArray("value")?.let { values ->
+            (0 until values.length()).map { values.getJSONObject(it) }
+        }
+
+    private fun JSONObject.nullable(name: String): String? = if (isNull(name)) null else optString(name)
+    private fun JSONObject.toMeetingRecord() = MeetingRecord(
+        id = getString("id"), title = getString("title"), startedAt = getString("startedAt"),
+        endedAt = nullable("endedAt"), durationMs = getLong("durationMs"), summary = nullable("summary"),
+        transcript = nullable("transcript"), participants = stringList("participants"), agreements = stringList("agreements"),
+        tasks = stringList("tasks"), segments = meetingSegments(), audioPath = nullable("audioPath"),
+        audioAssetId = nullable("audioAssetId"), audioFileName = nullable("audioFileName"), audioSha256 = nullable("audioSha256")
+    )
+
     fun saveAndEnqueueDictation(result: DictationResult, deviceId: String, payload: JSONObject) {
         val request = JSONObject().put("operation", "store_write").put("database", writableDatabase.path)
             .put("layout", "android").put("entity", "dictations").put("entityId", result.id)
@@ -40,6 +57,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
             .put("layout", "android").put("events", events))?.getLong("value")
 
     fun enqueue(entity: String, entityId: String, operation: String, payloadJson: String) {
+        if (RustCore.store(nativeRequest("store_enqueue").put("entity", entity).put("entityId", entityId).put("mutation", operation).put("payload", JSONObject(payloadJson))) != null) return
         val values = ContentValues().apply {
             put("event_id", UUID.randomUUID().toString())
             put("entity", entity)
@@ -129,10 +147,12 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
     }
 
     fun markMeetingSynced(id: String) {
+        if (RustCore.store(nativeRequest("store_mark_meeting").put("entityId", id).put("synced", true)) != null) return
         writableDatabase.update("meetings", ContentValues().apply { put("synced", 1) }, "id = ?", arrayOf(id))
     }
 
     fun recentDictations(limit: Int = 10): List<DictationRecord> {
+        records("store_history", limit)?.let { return it.map { item -> DictationRecord(item.getString("id"), item.getString("text"), item.getString("rawTranscript"), item.getLong("durationMs"), item.getLong("createdAt")) } }
         val result = mutableListOf<DictationRecord>()
         readableDatabase.query("dictations", null, null, null, null, null, "created_at DESC", limit.toString()).use { cursor ->
             val id = cursor.getColumnIndexOrThrow("id")
@@ -148,6 +168,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
     }
 
     fun meetings(limit: Int = 50): List<MeetingRecord> {
+        records("store_meetings", limit)?.let { return it.map { item -> item.toMeetingRecord() } }
         val result = mutableListOf<MeetingRecord>()
         readableDatabase.query("meetings", null, null, null, null, null, "started_at DESC", limit.toString()).use { cursor ->
             val id = cursor.getColumnIndexOrThrow("id")
@@ -178,6 +199,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
     }
 
     fun unsyncedMeetings(limit: Int = 20): List<MeetingRecord> {
+        records("store_meetings", limit, true)?.let { return it.map { item -> item.toMeetingRecord() } }
         val result = mutableListOf<MeetingRecord>()
         readableDatabase.query("meetings", null, "synced = 0", null, null, null, "started_at ASC", limit.toString()).use { cursor ->
             val id = cursor.getColumnIndexOrThrow("id")
@@ -204,21 +226,29 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
         return result
     }
 
-    fun serverSequence(): Long = readableDatabase.query("sync_state", arrayOf("value"), "key = ?", arrayOf("server_seq"), null, null, null).use { cursor ->
+    fun serverSequence(): Long {
+        RustCore.store(nativeRequest("store_sequence"))?.let { return it.getLong("value") }
+        return readableDatabase.query("sync_state", arrayOf("value"), "key = ?", arrayOf("server_seq"), null, null, null).use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0).toLongOrNull() ?: 0L else 0L
+        }
     }
 
     fun setServerSequence(sequence: Long) {
+        if (RustCore.store(nativeRequest("store_set_sequence").put("sequence", sequence)) != null) return
         writableDatabase.insertWithOnConflict("sync_state", null, ContentValues().apply {
             put("key", "server_seq")
             put("value", sequence.toString())
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun syncableSetting(key: String): String? = readableDatabase.query(
+    fun syncableSetting(key: String): String? {
+        if (!isSyncableSetting(key)) return null
+        RustCore.store(nativeRequest("store_setting").put("key", key))?.let { return it.nullable("value") }
+        return readableDatabase.query(
         "app_settings", arrayOf("value"), "key = ? AND (key LIKE 'correction_%' OR key LIKE 'style_%')",
         arrayOf(key), null, null, null
     ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }
 
     fun correctionOptions(): DictationCorrectionOptions = DictationCorrectionOptions(
         removeFillers = syncableSetting("correction_remove_fillers")?.toBooleanStrictOrNull() ?: true,
@@ -228,6 +258,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
     )
 
     fun dictionaryEntries(): List<DictionaryEntryRecord> {
+        records("store_dictionary")?.let { return it.map { item -> DictionaryEntryRecord(item.getString("id"), item.getString("word"), item.nullable("replacement"), item.nullable("category")) } }
         val result = mutableListOf<DictionaryEntryRecord>()
         readableDatabase.query("dictionary_entries", null, null, null, null, null, "word ASC").use { cursor ->
             val id = cursor.getColumnIndexOrThrow("id")
@@ -245,6 +276,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
     }
 
     fun snippets(): List<SnippetRecord> {
+        records("store_snippets")?.let { return it.map { item -> SnippetRecord(item.getString("id"), item.getString("trigger"), item.getString("expansion"), item.nullable("category")) } }
         val result = mutableListOf<SnippetRecord>()
         readableDatabase.query("snippets", null, null, null, null, null, "trigger ASC").use { cursor ->
             val id = cursor.getColumnIndexOrThrow("id")
@@ -346,6 +378,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "flow.db", null, 
     }
 
     fun pending(limit: Int = 50): List<OutboxItem> {
+        records("store_pending", limit)?.let { return it.map { item -> OutboxItem(item.getString("eventId"), item.getString("entity"), item.getString("entityId"), item.getString("operation"), item.getString("payloadJson"), item.getString("createdAt")) } }
         val result = mutableListOf<OutboxItem>()
         readableDatabase.query(
             "sync_outbox",
