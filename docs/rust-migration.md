@@ -8,6 +8,8 @@ Estado: primer módulo, no sustituye todavía a los clientes ni a FlowHub. Base:
 - Limpieza determinista, validación de respuesta, snippets y filtros ASR portados desde Windows, con pruebas derivadas de las comprobaciones existentes.
 - Se adopta inicialmente la implementación de Windows como referencia, que incluye los filtros ASR más recientes. Android conserva por ahora sus diferencias (límite de 100 snippets, normalización, etc.). Se necesita comprobar la paridad Unicode y de expresiones regulares.
 
+- Modelos JSON de FlowHub v1 portados desde los records de Program.cs; pruebas de camelCase y valores por defecto. No incluye transporte, validación de timestamps ni persistencia.
+
 ## Pendiente antes de sustituir la versión estable
 
 1. Ejecutar cargo test --workspace, corregir divergencias, generar Cargo.lock y comprobar en CI Windows/Linux/Android.
