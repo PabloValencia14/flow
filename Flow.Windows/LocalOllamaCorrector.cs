@@ -176,6 +176,13 @@ public sealed class LocalOllamaCorrector(HttpClient? http = null) : IDisposable
     {
         if (string.IsNullOrWhiteSpace(transcript)) return transcript;
         var normalizedModel = NormalizeModel(model);
+        var nativeContext = context ?? new DictationCorrectionContext(null, [], new DictationCorrectionOptions());
+        var native = await RustCore.EngineAsync<string>(RustCore.CorrectionRequest("ollama_correct", transcript, nativeContext, model: normalizedModel), null, cancellationToken);
+        if (native.Available)
+        {
+            if (native.Error is not null) throw new InvalidOperationException($"Ollama: {native.Error} ({native.Status})");
+            return native.Value;
+        }
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(OllamaBaseUri, "api/chat"))
         {
             Content = JsonContent.Create(new

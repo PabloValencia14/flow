@@ -19,6 +19,9 @@ public sealed class GroqContextCorrector(HttpClient http)
 
         var correctionContext = context ?? new DictationCorrectionContext(null, [], new DictationCorrectionOptions());
 
+        var native = await RustCore.EngineAsync<string>(RustCore.CorrectionRequest("groq_correct", transcript, correctionContext, apiKey), null, cancellationToken);
+        if (native.Available) return native.Error is null ? native.Value : null;
+
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/chat/completions");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         request.Headers.UserAgent.ParseAdd("Flow.Windows/0.1");

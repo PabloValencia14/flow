@@ -35,6 +35,15 @@ class GroqApi(private val secureStore: SecureStore) {
         require(audio.size > 44) { "La captura no contiene audio suficiente." }
         require(audio.size <= 25 * 1024 * 1024) { "La grabación supera el límite de 25 MB." }
         val key = secureStore.get("groq_api_key") ?: error("Falta la clave de Groq.")
+        RustCore.engine(JSONObject().put("operation", "groq_transcribe").put("apiKey", key).put("fileName", fileName), audio)?.let { reply ->
+            check(reply.optBoolean("ok")) { "Groq: " + reply.optString("error") }
+            val value = reply.getJSONObject("value")
+            val segments = value.getJSONArray("segments")
+            return MeetingTranscription(value.getString("text"), (0 until segments.length()).map { index ->
+                val segment = segments.getJSONObject(index)
+                MeetingTranscriptSegment(speaker = segment.getString("speaker"), startMs = offsetMs + segment.getLong("startMs"), endMs = offsetMs + segment.getLong("endMs"), text = segment.getString("text"))
+            })
+        }
         val boundary = "----FlowBoundary${System.nanoTime()}"
         val connection = openGroq("$GROQ_BASE/audio/transcriptions", key, "multipart/form-data; boundary=$boundary")
         try {
@@ -76,6 +85,9 @@ class GroqApi(private val secureStore: SecureStore) {
     fun correct(transcript: String, context: DictationCorrectionContext = DictationCorrectionContext()): String? {
         if (transcript.isBlank()) return transcript
         val key = secureStore.get("groq_api_key") ?: return null
+        RustCore.engine(RustCore.correctionRequest("groq_correct", transcript, key, context))?.let { reply ->
+            return if (reply.optBoolean("ok") && !reply.isNull("value")) reply.getString("value") else null
+        }
         val options = context.options
         val profile = listOfNotNull(
             if (options.removeFillers) "elimina muletillas y pausas" else "conserva muletillas",
@@ -134,6 +146,18 @@ class GroqApi(private val secureStore: SecureStore) {
     fun correctMeetingSegments(segments: List<MeetingTranscriptSegmentRecord>): Map<String, String>? {
         if (segments.isEmpty()) return emptyMap()
         val key = secureStore.get("groq_api_key") ?: return null
+        val nativeSegments = JSONArray()
+        segments.forEach { item ->
+            nativeSegments.put(JSONObject().put("segmentId", item.id).put("speaker", item.speaker).put("startMs", item.startMs).put("endMs", item.endMs).put("text", item.text))
+        }
+        RustCore.engine(JSONObject().put("operation", "groq_segments").put("apiKey", key).put("segments", nativeSegments))?.let { reply ->
+            if (!reply.optBoolean("ok")) return null
+            val result = reply.getJSONArray("value")
+            return (0 until result.length()).associate { index ->
+                val item = result.getJSONObject(index)
+                item.getString("segmentId") to item.getString("text")
+            }
+        }
         val source = JSONArray().apply {
             segments.forEach { item ->
                 put(JSONObject().apply {
@@ -188,6 +212,15 @@ class GroqApi(private val secureStore: SecureStore) {
     fun summarizeMeeting(transcript: String): MeetingSummary? {
         if (transcript.isBlank()) return null
         val key = secureStore.get("groq_api_key") ?: return null
+        RustCore.engine(JSONObject().put("operation", "groq_summary").put("apiKey", key).put("text", transcript))?.let { reply ->
+            if (!reply.optBoolean("ok")) return null
+            val value = reply.getJSONObject("value")
+            fun strings(name: String): List<String> {
+                val array = value.optJSONArray(name) ?: return emptyList()
+                return (0 until array.length()).map { array.getString(it) }
+            }
+            return MeetingSummary(value.optString("title", "Reunión"), strings("participants"), if (value.isNull("summary")) "" else value.optString("summary"), strings("agreements"), strings("tasks"))
+        }
         val model = CORRECTION_MODEL
         val baseUrl = GROQ_BASE
 

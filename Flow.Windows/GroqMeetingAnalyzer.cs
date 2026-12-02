@@ -32,6 +32,9 @@ public sealed class GroqMeetingAnalyzer(HttpClient http)
         var apiKey = CredentialStore.Read("Flow/GroqApiKey") ?? Environment.GetEnvironmentVariable("FLOW_GROQ_API_KEY");
         if (string.IsNullOrWhiteSpace(apiKey)) return null;
 
+        var native = await RustCore.EngineAsync<MeetingAnalysis>(new { operation = "groq_summary", apiKey, text = transcript }, null, cancellationToken);
+        if (native.Available) return native.Error is null ? native.Value : null;
+
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/chat/completions");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         request.Headers.UserAgent.ParseAdd("Flow.Windows/0.1");
@@ -82,6 +85,10 @@ public sealed class GroqMeetingAnalyzer(HttpClient http)
         if (segments.Count == 0) return new Dictionary<string, string>(StringComparer.Ordinal);
         var apiKey = CredentialStore.Read("Flow/GroqApiKey") ?? Environment.GetEnvironmentVariable("FLOW_GROQ_API_KEY");
         if (string.IsNullOrWhiteSpace(apiKey)) return null;
+
+        var native = await RustCore.EngineAsync<List<MeetingSyncSegment>>(new { operation = "groq_segments", apiKey, segments = segments.Select(s => new MeetingSyncSegment(s.Id, s.Speaker, s.StartMs, s.EndMs, s.Text)).ToArray() }, null, cancellationToken);
+        if (native.Available)
+            return native.Error is null ? native.Value?.ToDictionary(s => s.SegmentId, s => s.Text, StringComparer.Ordinal) : null;
 
         var source = JsonSerializer.Serialize(segments.Select(item => new
         {

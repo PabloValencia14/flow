@@ -3,6 +3,7 @@ use flow_core::dictation::{self,AsrConfidence,CorrectionOptions};
 use serde::Deserialize;
 use serde_json::{json,Value};
 use std::ffi::{CStr,CString,c_char};
+mod engine_bridge;
 #[derive(Deserialize,Default)]
 #[serde(default,rename_all="camelCase")]
 struct Options{remove_fillers:Option<bool>,remove_repetitions:Option<bool>,resolve_self_corrections:Option<bool>,format_text:Option<bool>}
@@ -77,5 +78,41 @@ mod tests{
         let result:Value=serde_json::from_str(&invoke(r#"{"operation":"accept","original":"Hola","text":"Aquí tienes la corrección: Hola"}"#)).unwrap();
         assert_eq!(result["ok"],true);assert!(result["value"].is_null());
         let result:Value=serde_json::from_str(&invoke("not json")).unwrap();assert_eq!(result["ok"],false);
+    }
+}
+
+use std::sync::atomic::{AtomicBool,Ordering};
+#[no_mangle]
+pub extern "C" fn flow_job_new()->*mut AtomicBool{Box::into_raw(Box::new(AtomicBool::new(false)))}
+/// # Safety
+/// Keep the job alive until cancellation callbacks and the call have returned.
+#[no_mangle]
+pub unsafe extern "C" fn flow_job_cancel(job:*mut AtomicBool){if let Some(flag)=unsafe{job.as_ref()}{flag.store(true,Ordering::Release)}}
+/// # Safety
+/// Only free a live job after its call and callbacks have completed.
+#[no_mangle]
+pub unsafe extern "C" fn flow_job_free(job:*mut AtomicBool){if !job.is_null(){drop(unsafe{Box::from_raw(job)})}}
+/// # Safety
+/// Request is a NUL-terminated UTF-8 string; audio contains len readable bytes.
+/// The job remains alive. The returned string is owned by Rust.
+#[no_mangle]
+pub unsafe extern "C" fn flow_job_call(job:*const AtomicBool,request:*const c_char,audio:*const u8,len:usize)->*mut c_char{
+    if job.is_null()||request.is_null()||len>25*1024*1024||(len>0&&audio.is_null()){return std::ptr::null_mut()}
+    let flag=unsafe{&*job};
+    let Ok(input)=unsafe{CStr::from_ptr(request)}.to_str() else{return std::ptr::null_mut()};
+    let data=if len==0{Vec::new()}else{unsafe{std::slice::from_raw_parts(audio,len)}.to_vec()};
+    CString::new(engine_bridge::invoke(input,data,flag)).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
+}
+#[cfg(target_os="android")]
+mod android_engine{
+    use super::*;
+    use jni::{JNIEnv,objects::{JObject,JString,JByteArray},sys::jstring};
+    #[no_mangle]
+    pub extern "system" fn Java_com_pablo_flow_RustCore_nativeEngineCall(mut env:JNIEnv<'_>,_object:JObject<'_>,request:JString<'_>,audio:JByteArray<'_>)->jstring{
+        let input:String=match env.get_string(&request){Ok(s)=>s.into(),Err(_)=>return std::ptr::null_mut()};
+        if env.get_array_length(&audio).map(|n|n>25*1024*1024).unwrap_or(true){return std::ptr::null_mut()}
+        let data=match env.convert_byte_array(audio){Ok(v)=>v,Err(_)=>return std::ptr::null_mut()};
+        let result=engine_bridge::invoke(&input,data,&AtomicBool::new(false));
+        env.new_string(result).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
     }
 }

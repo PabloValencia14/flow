@@ -16,6 +16,31 @@ internal object RustCore {
     }
 
     private external fun nativeCall(request: String): String?
+    private external fun nativeEngineCall(request: String, audio: ByteArray): String?
+
+    fun engine(request: JSONObject, audio: ByteArray = ByteArray(0)): JSONObject? {
+        if (!available) return null
+        return try {
+            val raw = nativeEngineCall(request.toString(), audio)
+                ?: return JSONObject().put("ok", false).put("error", "native_error")
+            JSONObject(raw)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (_: Exception) {
+            JSONObject().put("ok", false).put("error", "invalid_response")
+        }
+    }
+
+    fun correctionRequest(operation: String, text: String, apiKey: String, context: DictationCorrectionContext): JSONObject {
+        val dictionary = JSONArray()
+        context.personalDictionary.forEach { (word, replacement) ->
+            dictionary.put(JSONArray().put(word).put(replacement ?: JSONObject.NULL))
+        }
+        return JSONObject().put("operation", operation).put("text", text).put("apiKey", apiKey)
+            .put("targetApp", context.targetAppName ?: JSONObject.NULL)
+            .put("dictionary", dictionary).put("options", options(context.options))
+            .put("styleInstruction", context.styleInstruction ?: JSONObject.NULL)
+    }
 
     fun options(options: DictationCorrectionOptions) = JSONObject().apply {
         put("removeFillers", options.removeFillers)

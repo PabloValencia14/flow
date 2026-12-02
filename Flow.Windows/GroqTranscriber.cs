@@ -45,6 +45,14 @@ public sealed class GroqTranscriber(HttpClient http)
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new InvalidOperationException("Falta la credencial Flow/GroqApiKey en Credential Manager (o FLOW_GROQ_API_KEY solo para una prueba temporal).");
 
+        var native = await RustCore.EngineAsync<NativeTranscription>(new { operation = "groq_transcribe", apiKey, fileName }, audio, cancellationToken);
+        if (native.Available)
+        {
+            if (native.Error == "rate_limit") throw new GroqRateLimitException("Groq limitó temporalmente la tasa (429).");
+            if (native.Error == "transport") throw new HttpRequestException("Groq no está disponible.");
+            if (native.Error is not null || native.Value is null) throw new InvalidOperationException($"Groq: {native.Error ?? "invalid_response"} ({native.Status})");
+            return new MeetingGroqTranscription(native.Value.Text, native.Value.Segments.Select(s => new MeetingGroqSegment(s.SegmentId, s.Speaker, s.StartMs, s.EndMs, s.Text)).ToArray());
+        }
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/audio/transcriptions");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         request.Headers.UserAgent.ParseAdd("Flow.Windows/0.1");
@@ -117,6 +125,8 @@ public sealed class GroqTranscriber(HttpClient http)
                 : DictationTextProcessor.RemoveAsrArtifacts(text);
         return new MeetingGroqTranscription(resolvedText, segments);
     }
+
+    private sealed record NativeTranscription(string Text, IReadOnlyList<MeetingSyncSegment> Segments);
 
     private static string ContentType(string fileName) => Path.GetExtension(fileName).ToLowerInvariant() switch
     {
