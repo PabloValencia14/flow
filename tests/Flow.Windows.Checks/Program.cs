@@ -43,6 +43,19 @@ try
     {
         Check(RustCore.TryInvoke<string>(new { operation = "prepare", text = "Hola eh… equipo equipo" }, out var native, strict: true) && native == "Hola equipo",
             "El núcleo Rust responde directamente; no se permite fallback");
+        const string rectified = "Necesitamos doce cajas no no diez cajas. El código es AB-319.";
+        var prepared = DictationTextProcessor.PrepareForCorrection(rectified);
+        Check(prepared.Contains("diez cajas", StringComparison.Ordinal) &&
+              !prepared.Contains("doce cajas", StringComparison.Ordinal) &&
+              DictationTextProcessor.TryAcceptModelCorrection(prepared, "Necesitamos diez cajas. El código es AB-391.") is null,
+            "La preparación conserva la cantidad rectificada y rechaza cambios del identificador");
+        Check(RustCore.TryInvoke<string>(new
+        {
+            operation = "merge_transcript",
+            original = "Revisa al final del día",
+            text = "Al final del día y guarda la nota"
+        }, out var merged, strict: true) && merged == "Revisa al final del día y guarda la nota",
+            "El puente Rust une las ventanas de voz por el fragmento compartido");
         var missingKey = await RustCore.EngineAsync<string>(new { operation = "groq_transcribe" }, null, CancellationToken.None);
         Check(missingKey.Available && missingKey.Error == "missing_credential", "El puente de motores Rust responde sin acceder a la red");
         var noOpenRouterKey = await RustCore.EngineAsync<string>(

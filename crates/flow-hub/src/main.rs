@@ -137,14 +137,16 @@ async fn serve(shutdown:impl std::future::Future<Output=()>+Send+'static,ready:i
     let database=PathBuf::from(setting(&config,"FLOW_HUB_DATABASE","Database",||root.join("flow.db").to_string_lossy().into_owned()));
     let url=setting(&config,"FLOW_HUB_URLS","Urls",||"http://127.0.0.1:8790".into());
     let address=url.strip_prefix("http://").ok_or_else(||anyhow::anyhow!("FLOW_HUB_URLS must be a single http://host:port listener; use a reverse proxy for HTTPS"))?.trim_end_matches('/').replace("*:","0.0.0.0:").replace("+:","0.0.0.0:");
-    let store=Arc::new(Store{database,knowledge});store.init()?;
     let token=std::env::var("FLOW_HUB_APP_TOKEN").unwrap_or_default();
-    if token.trim().is_empty(){eprintln!("Warning: FlowHub v1 authentication disabled");}
+    let listener=tokio::net::TcpListener::bind(&address).await?;
+    let local_address = listener.local_addr()?;
+    require_token_for_listener(local_address.ip(), &token)?;
+    if token.trim().is_empty(){eprintln!("FlowHub v1 authentication disabled for loopback");}
+    let store=Arc::new(Store{database,knowledge});store.init()?;
     let (bus,_)=broadcast::channel(2048);
     let state=App{store,token:Arc::new(token),bus,writes:Arc::new(Mutex::new(()))};
     let app=router(state);
-    let listener=tokio::net::TcpListener::bind(&address).await?;
-    println!("FlowHub Rust listening on {}",listener.local_addr()?);
+    println!("FlowHub Rust listening on {local_address}");
     ready()?;
     let (stopping,mut stopped)=tokio::sync::watch::channel(false);
     let server=axum::serve(listener,app).with_graceful_shutdown(async move{shutdown.await;let _=stopping.send(true);});
@@ -161,6 +163,14 @@ async fn serve(shutdown:impl std::future::Future<Output=()>+Send+'static,ready:i
     Ok(())
 }
 
+fn require_token_for_listener(address: std::net::IpAddr, token: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        address.is_loopback() || !token.trim().is_empty(),
+        "FLOW_HUB_APP_TOKEN is required for a listener outside loopback"
+    );
+    Ok(())
+}
+
 fn router(state:App)->Router{
     Router::new().route("/healthz",get(health)).route("/v1/devices",get(devices).post(device)).route("/v1/sync/pull",get(pull)).route("/v1/sync/push",post(push)).route("/v1/meetings",get(meetings).post(create_meeting)).route("/v1/meetings/{mid}/audio",get(download).post(upload)).route("/v1/events/ws",get(websocket)).layer(middleware::from_fn_with_state(state.clone(),auth)).with_state(state)
 }
@@ -168,6 +178,17 @@ fn router(state:App)->Router{
 #[cfg(test)]
 mod http_tests{
     use super::*;
+    #[test]
+    fn remote_listeners_require_a_token() {
+        for address in ["0.0.0.0", "::", "100.64.0.1"] {
+            let address = address.parse().unwrap();
+            assert!(require_token_for_listener(address, " ").is_err());
+            assert!(require_token_for_listener(address, "configured").is_ok());
+        }
+        for address in ["127.0.0.1", "::1"] {
+            assert!(require_token_for_listener(address.parse().unwrap(), "").is_ok());
+        }
+    }
     use axum::{body::to_bytes,http::Request as HttpRequest};
     async fn call(app:&Router,method:&str,path:&str,auth:bool,body:Value)->Response{
         let mut req=HttpRequest::builder().method(method).uri(path).header("content-type","application/json");

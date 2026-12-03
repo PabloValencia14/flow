@@ -13,9 +13,13 @@ use std::{
         Arc,
     },
 };
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSysContext,
+    WhisperSysState,
+};
 
-const SAMPLES_PER_AUDIO_TOKEN: usize = 320; // 20 ms at 16 kHz.
+const SAMPLES_PER_MS: usize = 16;
+const SAMPLES_PER_AUDIO_TOKEN: usize = 20 * SAMPLES_PER_MS;
 const MIN_AUDIO_CONTEXT: usize = 256;
 const FINAL_CONTEXT_PADDING: usize = 64;
 
@@ -52,10 +56,25 @@ fn audio_context(samples: usize, model_context: i32, preview: bool) -> i32 {
     }
 }
 
+fn segment_timestamps(start: i64, end: i64, duration_ms: i64) -> (i64, i64) {
+    let start_ms = start.saturating_mul(10).clamp(0, duration_ms);
+    let end_ms = end.saturating_mul(10).clamp(start_ms, duration_ms);
+    (start_ms, end_ms)
+}
+
 unsafe extern "C" fn should_abort(data: *mut c_void) -> bool {
     // SAFETY: transcribe passes the address of the live AtomicBool held by its Arc.
     let cancel = unsafe { &*data.cast::<AtomicBool>() };
     cancel.load(Ordering::Relaxed)
+}
+
+unsafe extern "C" fn should_start_encoder(
+    _context: *mut WhisperSysContext,
+    _state: *mut WhisperSysState,
+    data: *mut c_void,
+) -> bool {
+    // SAFETY: transcribe installs the same live cancellation flag for both callbacks.
+    !unsafe { should_abort(data) }
 }
 
 pub struct LocalWhisper {
@@ -81,21 +100,24 @@ impl LocalWhisper {
             return Err(LocalWhisperError::Cancelled);
         }
         let (channels, rate, bytes) = pcm(wav).ok_or(LocalWhisperError::Audio)?;
-        if channels != 1 || rate != 16000 {
+        if channels != 1 || rate != 1000 * SAMPLES_PER_MS {
             return Err(LocalWhisperError::Audio);
         }
-        let samples: Vec<f32> = bytes
-            .chunks_exact(2)
-            .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0)
-            .collect();
-        let profile = SpeechProfile::from_wave(wav);
-        if samples.is_empty() || profile.as_ref().is_some_and(|p| !p.has_speech(None)) {
+        let profile = SpeechProfile::from_wave(wav).ok_or(LocalWhisperError::Audio)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(LocalWhisperError::Cancelled);
+        }
+        if !profile.has_speech(None) {
             return Ok(Transcription {
                 text: String::new(),
                 segments: Vec::new(),
             });
         }
-        let mut state = self.context.create_state()?;
+        let samples: Vec<f32> = bytes
+            .chunks_exact(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0)
+            .collect();
+        let duration_ms = (samples.len() / SAMPLES_PER_MS) as i64;
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_language(Some("es"));
         params.set_n_threads(
@@ -119,16 +141,25 @@ impl LocalWhisper {
             self.context.model_n_audio_ctx(),
             preview,
         ));
-        if cancel.load(Ordering::Relaxed) {
-            return Err(LocalWhisperError::Cancelled);
-        }
         // whisper-rs 0.16.0's closure trampoline interprets the boxed userdata
         // as a different type. Use the C callback with one concrete pointer.
         // SAFETY: full is synchronous, doesn't retain the callback, and cancel
         // remains alive until after full returns. C only reads the atomic flag.
         unsafe {
+            let data = Arc::as_ptr(&cancel).cast_mut().cast();
             params.set_abort_callback(Some(should_abort));
-            params.set_abort_callback_user_data(Arc::as_ptr(&cancel).cast_mut().cast());
+            params.set_abort_callback_user_data(data);
+            params.set_start_encoder_callback(Some(should_start_encoder));
+            params.set_start_encoder_callback_user_data(data);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(LocalWhisperError::Cancelled);
+        }
+        // A fresh state also resets the decoder's temperature-fallback RNG.
+        // Whisper's no_context flag clears the prompt history only.
+        let mut state = self.context.create_state()?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(LocalWhisperError::Cancelled);
         }
         let result = state.full(params, &samples);
         if cancel.load(Ordering::Relaxed) {
@@ -140,18 +171,22 @@ impl LocalWhisper {
             let Some(s) = state.get_segment(index) else {
                 continue;
             };
-            let start = s.start_timestamp() * 10;
-            let end = s.end_timestamp() * 10;
+            let (start, end) =
+                segment_timestamps(s.start_timestamp(), s.end_timestamp(), duration_ms);
             let confidence = AsrConfidence {
                 no_speech_probability: Some(s.no_speech_probability() as f64),
                 ..Default::default()
             };
             let text = dictation::clean_asr_segment_text(s.to_str()?, confidence);
-            if text.is_empty()
-                || dictation::needs_audio_energy_confirmation(&text, confidence)
-                    && profile
-                        .as_ref()
-                        .is_some_and(|p| !p.has_speech(Some((start, end))))
+            if text.is_empty() {
+                continue;
+            }
+            // A collapsed interval still needs a local energy check. SpeechProfile
+            // treats an empty range as a request to check the entire clip.
+            let energy_end = end.max(1);
+            let energy_start = start.min(energy_end - 1);
+            if dictation::needs_audio_energy_confirmation(&text, confidence)
+                && !profile.has_speech(Some((energy_start, energy_end)))
             {
                 continue;
             }
@@ -190,8 +225,18 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let ptr = std::ptr::from_ref(&cancel).cast_mut().cast();
         assert!(!unsafe { should_abort(ptr) });
+        assert!(unsafe { should_start_encoder(std::ptr::null_mut(), std::ptr::null_mut(), ptr) });
         cancel.store(true, Ordering::Relaxed);
         assert!(unsafe { should_abort(ptr) });
+        assert!(!unsafe { should_start_encoder(std::ptr::null_mut(), std::ptr::null_mut(), ptr) });
+    }
+
+    #[test]
+    fn segment_timestamps_stay_inside_the_recording() {
+        assert_eq!(segment_timestamps(31, 98, 1237), (310, 980));
+        assert_eq!(segment_timestamps(-5, 151, 1237), (0, 1237));
+        assert_eq!(segment_timestamps(150, i64::MAX, 1237), (1237, 1237));
+        assert_eq!(segment_timestamps(40, 30, 1237), (400, 400));
     }
 
     #[test]

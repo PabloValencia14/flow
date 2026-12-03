@@ -3,13 +3,17 @@ use fancy_regex::Regex;
 use std::sync::LazyLock;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
+mod fidelity;
+#[cfg(test)]
+mod fidelity_tests;
+
 static ELLIPSIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?:\.{3,}|…+)"#).expect("Ellipsis regex"));
 static HESITATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?<!\p{L})(?:eh+|em+|mm+|mmm+|hmm+|eee+)(?!\p{L})"#).expect("Hesitation regex"));
 static REPEATED_PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([,;:])\s*\1+"#).expect("RepeatedPunctuation regex"));
 static SPACE_BEFORE_PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\s+([,.;:!?])"#).expect("SpaceBeforePunctuation regex"));
 static MANY_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[ \t]{2,}"#).expect("ManySpaces regex"));
 static MANY_LINE_BREAKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\n{3,}"#).expect("ManyLineBreaks regex"));
-static ADJACENT_REPEATED_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?<!\p{L})(?P<word>[\p{L}\p{N}]+)[ \t]+\k<word>(?!\p{L})"#).expect("AdjacentRepeatedWord regex"));
+static ADJACENT_REPEATED_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)\b(?P<word>\p{L}+)[ \t]+\k<word>\b"#).expect("AdjacentRepeatedWord regex"));
 static MODEL_WRAPPER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)^\s*(?:```(?:text|plaintext)?\s*)?(?:texto final|respuesta)\s*:\s*|\s*```\s*$"#).expect("ModelWrapper regex"));
 static ASSISTANT_REPLY_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)^\s*(?:aquí tienes(?: la corrección| el texto)?|te dejo(?: la corrección| el texto)?|he corregido|(?:texto|resultado) (?:corregido|editado|final)\s*(?:es|:)|la (?:transcripción|corrección)(?: final| corregida)?\s*(?:es|:)|este es el texto(?: final| corregido)?\s*(?:es|:)|(?:por supuesto|claro)[,!:.]\s*(?:aquí|te|la (?:transcripción|corrección)|el texto)|lo siento[,!:]|como (?:ia|modelo)|espero que)\b"#).expect("AssistantReplyPrefix regex"));
 static ASSISTANT_REPLY_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?im)^\s*(?:aquí tienes(?: la corrección| el texto)?|te dejo(?: la corrección| el texto)?|he corregido|(?:texto|resultado) (?:corregido|editado|final)\s*(?:es|:)|la (?:transcripción|corrección)(?: final| corregida)?\s*(?:es|:)|este es el texto(?: final| corregido)?\s*(?:es|:)|nota\s*:|explicación\s*:|si quieres que|espero que)"#).expect("AssistantReplyMarker regex"));
@@ -55,30 +59,52 @@ fn line_endings(text: &str) -> String {
 }
 fn stutters(mut text: String) -> String {
     for _ in 0..3 {
-        let next = ADJACENT_REPEATED_WORD.replace_all(&text, "${word}").into_owned();
+        let next = ADJACENT_REPEATED_WORD.replace_all(&text, |matched: &fancy_regex::Captures<'_>| {
+            if fidelity::meaningful_repetition(&matched["word"]) {
+                matched[0].to_owned()
+            } else {
+                matched["word"].to_owned()
+            }
+        }).into_owned();
         if next == text { break; }
         text = next;
     }
     text
 }
-fn cleanup(mut text: String, options: &CorrectionOptions) -> String {
+fn cleanup_fillers(text: &str, options: &CorrectionOptions) -> String {
     if options.remove_fillers {
-        text = ELLIPSIS.replace_all(&text, " ").into_owned();
-        text = HESITATION.replace_all(&text, " ").into_owned();
+        return fidelity::outside_literals(text, |text| {
+            let text = ELLIPSIS.replace_all(text, " ");
+            HESITATION.replace_all(&text, " ").into_owned()
+        });
     }
-    if options.remove_repetitions { text = stutters(text); }
-    text
+    text.to_owned()
 }
+/// Produces the source for model correction and the local fallback if it is rejected.
 pub fn prepare_for_correction(text: &str, options: &CorrectionOptions) -> String {
-    normalize(&cleanup(line_endings(text), options))
+    let text = cleanup_fillers(&line_endings(text), options);
+    let text = if options.remove_repetitions {
+        fidelity::outside_literals(&text, |text| stutters(text.to_owned()))
+    } else {
+        text
+    };
+    let text = if options.resolve_self_corrections {
+        fidelity::resolve_repairs(&text)
+    } else {
+        text
+    };
+    normalize(&text)
 }
 pub fn clean_final(text: &str, options: &CorrectionOptions) -> String {
     let text = line_endings(text);
     let text = MODEL_WRAPPER.replace_all(&text, " ");
     let text = CODE_FENCE.replace_all(&text, " ");
-    let text = cleanup(text.into_owned(), options);
-    let text = REPEATED_PUNCTUATION.replace_all(&text, "$1");
-    let text = SPACE_BEFORE_PUNCTUATION.replace_all(&text, "$1");
+    let text = cleanup_fillers(&text, options);
+    let text = fidelity::outside_literals(&text, |text| {
+        let text = if options.remove_repetitions { stutters(text.to_owned()) } else { text.to_owned() };
+        let text = REPEATED_PUNCTUATION.replace_all(&text, "$1");
+        SPACE_BEFORE_PUNCTUATION.replace_all(&text, "$1").into_owned()
+    });
     normalize(&text).trim_matches([' ', '\t', ',', ';', ':']).to_owned()
 }
 pub fn try_accept_model_correction(original: &str, candidate: &str, options: &CorrectionOptions) -> Option<String> {
@@ -90,7 +116,9 @@ pub fn try_accept_model_correction(original: &str, candidate: &str, options: &Co
         if matches(re, &cleaned) && !matches(re, original.trim()) { return None; }
     }
     let max = 1200usize.max(original.encode_utf16().count().saturating_mul(4));
-    (cleaned.encode_utf16().count() <= max).then_some(cleaned)
+    if cleaned.encode_utf16().count() > max { return None; }
+    let reference = prepare_for_correction(original, options);
+    fidelity::preserves_facts(&reference, &cleaned, options.format_text).then_some(cleaned)
 }
 pub fn expand_snippets(text: &str, snippets: &[(&str, &str)]) -> String {
     if text.trim().is_empty() || snippets.is_empty() { return text.to_owned(); }

@@ -5,7 +5,7 @@ namespace Flow.Windows;
 
 public sealed class ClipboardDelivery
 {
-    public async Task PasteAsync(string text, nint targetWindow = 0)
+    public async Task PasteAsync(string text, nint targetWindow = 0, nint activationSource = 0)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         if (targetWindow == 0 || !IsWindow(targetWindow))
@@ -14,8 +14,11 @@ public sealed class ClipboardDelivery
         uint? insertedSequence = null;
         try
         {
-            if (GetForegroundWindow() != targetWindow)
+            var foreground = GetForegroundWindow();
+            if (foreground != targetWindow)
             {
+                if (activationSource == 0 || foreground != activationSource)
+                    throw new InvalidOperationException("La ventana de destino ha dejado de estar activa.");
                 ShowWindow(targetWindow, 9);
                 SetForegroundWindow(targetWindow);
                 await Task.Delay(80);
@@ -23,19 +26,20 @@ public sealed class ClipboardDelivery
             if (GetForegroundWindow() != targetWindow)
                 throw new InvalidOperationException("No se pudo enfocar la ventana de destino.");
 
-            previous = await RetryClipboardAsync(Clipboard.GetDataObject);
+            var previousSequence = GetClipboardSequenceNumber();
             var payload = new System.Windows.DataObject(System.Windows.DataFormats.UnicodeText, text);
-            await RetryClipboardAsync(() =>
+            insertedSequence = await RetryClipboardAsync(() =>
             {
+                VerifyPasteContext(targetWindow, previousSequence);
+                previous = Clipboard.GetDataObject();
+                VerifyPasteContext(targetWindow, previousSequence);
                 // This window stays alive through Ctrl+V. An eager OLE flush
                 // can fail after Windows has already accepted the new data.
                 Clipboard.SetDataObject(payload, false);
-                return true;
+                return GetClipboardSequenceNumber();
             });
-            insertedSequence = GetClipboardSequenceNumber();
             await Task.Delay(50);
-            if (GetForegroundWindow() != targetWindow || GetClipboardSequenceNumber() != insertedSequence)
-                throw new InvalidOperationException("La ventana de destino o el portapapeles han cambiado.");
+            VerifyPasteContext(targetWindow, insertedSequence.Value);
             SendCtrlV();
             await Task.Delay(120);
         }
@@ -57,6 +61,12 @@ public sealed class ClipboardDelivery
                 catch (COMException) { }
             }
         }
+    }
+
+    private static void VerifyPasteContext(nint targetWindow, uint sequence)
+    {
+        if (GetForegroundWindow() != targetWindow || GetClipboardSequenceNumber() != sequence)
+            throw new InvalidOperationException("La ventana de destino o el portapapeles han cambiado.");
     }
 
     private static async Task<T> RetryClipboardAsync<T>(Func<T> action)

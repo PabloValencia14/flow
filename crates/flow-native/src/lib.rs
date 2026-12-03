@@ -36,6 +36,7 @@ fn dispatch(input:&str)->Result<Value,String>{
         "prepare"=>json!(dictation::prepare_for_correction(&req.text,&options)),
         "clean"=>json!(dictation::clean_final(&req.text,&options)),
         "accept"=>json!(dictation::try_accept_model_correction(&req.original,&req.text,&options)),
+        "merge_transcript"=>json!(flow_core::transcript::merge_overlapping(&req.original,&req.text)),
         "asr"=>json!(dictation::clean_asr_segment_text(&req.text,confidence)),
         "energy_confirmation"=>json!(dictation::needs_audio_energy_confirmation(&req.text,confidence)),
         "snippets"=>{let entries=req.snippets.iter().map(|(a,b)|(a.as_str(),b.as_str())).collect::<Vec<_>>();json!(dictation::expand_snippets(&req.text,&entries))},

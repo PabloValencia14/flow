@@ -80,12 +80,13 @@ public sealed record FlowStatistics(
 public sealed class LocalOutbox
 {
     public string DatabasePath { get; }
+    internal static string DataRoot => Environment.GetEnvironmentVariable("FLOW_WINDOWS_DATA_ROOT")
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flow");
     private readonly SemaphoreSlim _settingsWriteLock = new(1, 1);
 
     public LocalOutbox()
     {
-        var root = Environment.GetEnvironmentVariable("FLOW_WINDOWS_DATA_ROOT")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flow");
+        var root = DataRoot;
         Directory.CreateDirectory(root);
         DatabasePath = Path.Combine(root, "flow.db");
         using var connection = Open();

@@ -14,6 +14,7 @@ struct EngineRequest{
     #[serde(default)]api_key:String,
     #[serde(default)]text:String,
     #[serde(default)]file_name:String,
+    #[serde(default)]word_timestamps:bool,
     #[serde(default)]model:String,
     #[serde(default)]options:Options,
     target_app:Option<String>,
@@ -47,7 +48,8 @@ fn error(e:EngineError)->Value{
 async fn run(req:EngineRequest,audio:Vec<u8>)->Result<Value,EngineError>{
     let context=CorrectionContext{target_app:req.target_app,dictionary:req.dictionary,options:req.options.into(),style_instruction:req.style_instruction.unwrap_or_else(||CorrectionContext::default().style_instruction)};
     match req.operation.as_str(){
-        "groq_transcribe"=>Ok(json!(Groq::new(req.api_key)?.transcribe(audio,&req.file_name).await?)),
+        "groq_transcribe" => Ok(json!(Groq::new(req.api_key)?
+            .transcribe_with_timing(audio, &req.file_name, req.word_timestamps).await?)),
         "groq_correct"=>Ok(json!(Groq::new(req.api_key)?.correct(&req.text,&context).await?)),
         "groq_summary"=>Ok(json!(Groq::new(req.api_key)?.analyze_meeting(&req.text).await?)),
         "groq_segments"=>Ok(json!(Groq::new(req.api_key)?.correct_segments(&req.segments).await?)),

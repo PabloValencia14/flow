@@ -23,12 +23,14 @@ public partial class MainWindow : Window
     private readonly RecordingIndicatorWindow _flowBar;
     private readonly System.Windows.Forms.NotifyIcon _trayIcon;
     private readonly Action<AppTheme, bool> _themeChangedHandler;
-    private readonly bool _startInBackground;
+    private bool _startInBackground;
     private HwndSource? _hwndSource;
     private nint _lastExternalWindow;
     private string? _lastExternalAppName;
     private string _currentNoteFilter = "all";
     private bool _isClosingFromApp;
+    private Task? _dictationStartTask;
+    private bool _cancelPendingStart;
     private bool _loadingTheme = true;
     private bool _loadingMicrophone = true;
     private bool _loadingSounds = true;
@@ -51,16 +53,15 @@ public partial class MainWindow : Window
         _flowBar = new RecordingIndicatorWindow();
 
         InitializeComponent();
-        _startInBackground = Environment.GetCommandLineArgs().Any(a =>
-            a.Equals("--background", StringComparison.OrdinalIgnoreCase) ||
-            a.Equals("-b", StringComparison.OrdinalIgnoreCase));
+        _startInBackground = Program.StartsInBackground(Environment.GetCommandLineArgs());
         ShowInTaskbar = !_startInBackground;
         SourceInitialized += OnMainWindowSourceInitialized;
         _trayIcon = CreateTrayIcon();
 
         // Connect audio levels to floating Dynamic Island recorder graph
         _client.AudioLevelChanged += level => _flowBar.SetAudioLevel(level);
-        _client.TranscriptPreviewChanged += text => Dispatcher.BeginInvoke(() => _flowBar.SetTranscriptPreview(text));
+        _client.TranscriptPreviewChanged += _flowBar.SetTranscriptPreview;
+        _client.CorrectionStarted += _flowBar.ShowCorrection;
 
         // Connect shortcut hook events (Push-to-Talk and Double-Tap with Ctrl + Win)
         _shortcut.StartRecording += () =>
@@ -73,29 +74,11 @@ public partial class MainWindow : Window
             Dispatcher.InvokeAsync(async () => await FinishDictationAsync());
         };
 
-        _shortcut.CancelRecording += () =>
-        {
-            Dispatcher.Invoke(() =>
-            {
-                _client.CancelDictation();
-                _flowBar.AnimateOut();
-                _shortcut.NotifyExternalStop();
-            });
-        };
+        _shortcut.CancelRecording += () => Dispatcher.BeginInvoke(new Action(CancelDictationFlow));
 
         // Connect Flow Bar manual buttons
-        _flowBar.CancelRequested += () =>
-        {
-            _client.CancelDictation();
-            _flowBar.AnimateOut();
-            _shortcut.NotifyExternalStop();
-        };
-
-        _flowBar.FinishRequested += async () =>
-        {
-            await FinishDictationAsync();
-            _shortcut.NotifyExternalStop();
-        };
+        _flowBar.CancelRequested += CancelDictationFlow;
+        _flowBar.FinishRequested += async () => await FinishDictationAsync();
 
         _themeChangedHandler = (mode, isLight) =>
         {
@@ -117,15 +100,7 @@ public partial class MainWindow : Window
         _syncTimer.Tick += async (_, _) =>
         {
             ThemeManager.SyncSystemThemeIfNeeded();
-            var sync = await _client.SyncPendingAsync();
-            if (sync.Pulled > 0)
-            {
-                await LoadNotesAsync();
-                await LoadSnippetsAsync();
-                await LoadCorrectionOptionsAsync();
-                await LoadStyleSettingsAsync();
-                await UpdateStatsAsync();
-            }
+            await SyncAndRefreshAsync();
         };
 
         _foregroundTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
@@ -194,7 +169,10 @@ public partial class MainWindow : Window
             {
                 // Keep the process, global shortcut, tray icon and recorder
                 // bar alive without leaving a visible window or taskbar button.
-                _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(HideToTray));
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    if (_startInBackground) HideToTray();
+                }));
             }
         };
 
@@ -361,7 +339,7 @@ public partial class MainWindow : Window
         throw new InvalidOperationException("No se pudo cargar el icono de Flow.");
     }
 
-    private void OpenPanelFromTray()
+    internal void OpenPanelFromTray()
     {
         if (!Dispatcher.CheckAccess())
         {
@@ -369,6 +347,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_isClosingFromApp) return;
+        _startInBackground = false;
         ThemeManager.SyncSystemThemeIfNeeded();
         ShowInTaskbar = true;
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
@@ -381,9 +361,9 @@ public partial class MainWindow : Window
 
     private void ExitFromTray()
     {
-        if (_client.IsRecording)
+        if (DictationInProgress)
         {
-            MessageBox.Show(this, "Termina o cancela el dictado antes de salir.", "Flow", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Espera a que termine el dictado antes de salir.", "Flow", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         _isClosingFromApp = true;
@@ -392,7 +372,7 @@ public partial class MainWindow : Window
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_client.IsRecording)
+        if (DictationInProgress)
         {
             MessageBox.Show(this, "Termina o cancela el dictado antes de cerrar.", "Flow", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
@@ -622,52 +602,119 @@ public partial class MainWindow : Window
     #endregion
 
     #region Dictation Lifecycle
-    private async Task StartDictationFlowAsync(bool fromShortcut = false)
+    private bool DictationInProgress =>
+        _client.IsRecording || _client.IsFinishingDictation || _dictationStartTask is { IsCompleted: false };
+
+    private Task StartDictationFlowAsync(bool fromShortcut = false)
     {
-        if (_client.IsRecording) return;
+        if (DictationInProgress) return Task.CompletedTask;
+        return _dictationStartTask = StartCaptureAndShowAsync(fromShortcut);
+    }
+
+    private async Task StartCaptureAndShowAsync(bool fromShortcut)
+    {
+        _cancelPendingStart = false;
+        StartDictationPanelBtn.IsEnabled = false;
+        StartDictationPanelBtn.Content = "Iniciando…";
         try
         {
             ThemeManager.SyncSystemThemeIfNeeded();
-            _client.SetPasteTarget(_lastExternalWindow, _lastExternalAppName);
+            TrackExternalForegroundWindow();
+            _client.SetPasteTarget(_lastExternalWindow, _lastExternalAppName,
+                fromShortcut ? 0 : new WindowInteropHelper(this).Handle);
             await _client.StartDictationAsync();
+            if (_cancelPendingStart)
+            {
+                _client.CancelDictation();
+                _shortcut.NotifyExternalStop();
+                return;
+            }
             if (!fromShortcut) _shortcut.NotifyExternalStart();
             _flowBar.ShowRecording(showTranscriptPreview: true, _client.ActiveTranscriptPreviewMode != "block");
         }
         catch (Exception error)
         {
+            if (_client.IsRecording) _client.CancelDictation();
             _shortcut.NotifyExternalStop();
             UpdateStatus($"No se pudo iniciar: {error.Message}");
+            _ = _flowBar.ShowFailureAsync("No se pudo iniciar");
         }
+        finally
+        {
+            StartDictationPanelBtn.IsEnabled = true;
+            StartDictationPanelBtn.Content = _client.IsRecording ? "Terminar y pegar" : "Dictar";
+        }
+    }
+
+    private void CancelDictationFlow()
+    {
+        if (_dictationStartTask is { IsCompleted: false })
+        {
+            _cancelPendingStart = true;
+            return;
+        }
+        if (!_client.IsRecording) return;
+        _client.CancelDictation();
+        _flowBar.AnimateOut();
+        _shortcut.NotifyExternalStop();
+        StartDictationPanelBtn.Content = "Dictar";
     }
 
     private async Task FinishDictationAsync()
     {
+        // The key can be released while WASAPI or a previous cancellation is finishing.
+        if (_dictationStartTask is { IsCompleted: false } start) await start;
+        if (_client.IsFinishingDictation) return;
         if (!_client.IsRecording)
         {
             _shortcut.NotifyExternalStop();
             return;
         }
+        StartDictationPanelBtn.IsEnabled = false;
+        StartDictationPanelBtn.Content = "Procesando…";
+        DictationOutcome outcome;
         try
         {
-            _flowBar.ShowProcessing(_client.UsesLocalTranscription);
-            var result = await _client.FinishDictationAsync();
-            if (!string.IsNullOrEmpty(result))
-            {
-                await _flowBar.ShowSuccessAsync();
-            }
-            else
-            {
-                _flowBar.AnimateOut();
-            }
+            _flowBar.ShowProcessing();
+            outcome = await _client.FinishDictationAsync();
+        }
+        catch (Exception error)
+        {
+            if (_client.IsRecording) _client.CancelDictation();
+            UpdateStatus($"No se pudo completar el dictado: {error.Message}");
+            _ = _flowBar.ShowFailureAsync("No se pudo completar");
+            return;
+        }
+        finally
+        {
             _shortcut.NotifyExternalStop();
+            StartDictationPanelBtn.IsEnabled = true;
+            StartDictationPanelBtn.Content = "Dictar";
+        }
+
+        _ = _flowBar.ShowOutcomeAsync(outcome);
+        if (outcome == DictationOutcome.NoText) return;
+        // The result is already durable and the shortcut can start another dictation.
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => _ = SyncAndRefreshAsync()));
+        await LoadNotesAsync();
+        await UpdateStatsAsync();
+    }
+
+    private async Task SyncAndRefreshAsync()
+    {
+        try
+        {
+            var sync = await _client.SyncPendingAsync(reportStatus: false);
+            if (_isClosingFromApp || sync.Pulled == 0) return;
             await LoadNotesAsync();
+            await LoadSnippetsAsync();
+            await LoadCorrectionOptionsAsync();
+            await LoadStyleSettingsAsync();
             await UpdateStatsAsync();
         }
         catch (Exception error)
         {
-            _flowBar.AnimateOut();
-            _shortcut.NotifyExternalStop();
-            UpdateStatus($"Error al transcribir: {error.Message}");
+            Debug.WriteLine($"No se pudo actualizar la vista tras sincronizar: {error.GetType().Name}");
         }
     }
     #endregion
@@ -1514,7 +1561,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (!_isClosingFromApp && _client.IsRecording)
+        if (!_isClosingFromApp && DictationInProgress)
         {
             MessageBox.Show(this, "Termina el dictado antes de cerrar Flow.", "Flow", MessageBoxButton.OK, MessageBoxImage.Information);
             e.Cancel = true;

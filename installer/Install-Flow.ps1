@@ -21,8 +21,10 @@ function Resolve-TailscaleExecutable {
 }
 
 function Test-NativePayload([string]$Directory) {
-    (Test-Path -LiteralPath (Join-Path $Directory 'Flow.Windows.exe') -PathType Leaf) -and
-    (Test-Path -LiteralPath (Join-Path $Directory 'flow_native.dll') -PathType Leaf)
+    foreach ($file in 'Flow.Windows.exe', 'Flow.Windows.dll', 'Flow.Windows.deps.json', 'Flow.Windows.runtimeconfig.json', 'flow_native.dll', 'FlowLogo.ico') {
+        if (!(Test-Path -LiteralPath (Join-Path $Directory $file) -PathType Leaf)) { return $false }
+    }
+    return $true
 }
 
 function Get-PayloadDirectory {
@@ -55,19 +57,17 @@ function Get-PayloadDirectory {
     throw 'Falta el paquete Windows con Rust. Genera el ZIP con installer\Build-FlowInstaller.ps1 o descarga el artefacto flow-windows-rust-installer de GitHub Actions.'
 }
 
-function Stop-InstalledFlow {
-    # The old and current installers used different locations. Stop every
-    # process with Flow's exact executable name so an old binary cannot keep
-    # the tray icon or lock the destination during an upgrade.
-    @(Get-CimInstance Win32_Process -Filter "Name='Flow.Windows.exe'" -ErrorAction SilentlyContinue) |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-
-    for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        $running = @(Get-CimInstance Win32_Process -Filter "Name='Flow.Windows.exe'" -ErrorAction SilentlyContinue)
-        if ($running.Count -eq 0) { return }
-        Start-Sleep -Milliseconds 250
+function Stop-InstalledFlow([string]$Path) {
+    $target = [IO.Path]::GetFullPath($Path)
+    $sessionId = (Get-Process -Id $PID).SessionId
+    $running = @(Get-Process -Name 'Flow.Windows' -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $sessionId -and $_.Path -eq $target })
+    foreach ($process in $running) {
+        if ($process.HasExited) { continue }
+        if (!$process.CloseMainWindow() -or !$process.WaitForExit(10000)) {
+            throw 'Flow sigue abierto. Termina el dictado si está activo, sal de Flow desde la bandeja e inicia de nuevo la actualización.'
+        }
     }
-    throw 'No se pudo cerrar la instancia anterior de Flow antes de actualizarla.'
 }
 
 Write-Host '==========================================' -ForegroundColor Cyan
@@ -81,7 +81,7 @@ $executable = Join-Path $InstallDir 'Flow.Windows.exe'
 
 try {
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Stop-InstalledFlow
+    Stop-InstalledFlow $executable
     Copy-Item -Path (Join-Path $payload '*') -Destination $InstallDir -Recurse -Force
 
     if (-not (Test-Path -LiteralPath $executable)) {

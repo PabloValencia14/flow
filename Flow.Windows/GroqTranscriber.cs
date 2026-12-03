@@ -15,9 +15,10 @@ public sealed class GroqTranscriber(HttpClient http)
     public async Task<string> TranscribeAsync(byte[] wav, CancellationToken cancellationToken)
         => (await TranscribeDetailedAsync(wav, "flow-dictation.wav", cancellationToken)).Text;
 
-    public async Task<IReadOnlyList<LocalWhisperSegment>> TranscribePreviewAsync(byte[] wav, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<LocalWhisperSegment>> TranscribePreviewAsync(
+        byte[] wav, bool wordTimestamps, CancellationToken cancellationToken)
     {
-        var result = await TranscribeDetailedInternalAsync(wav, "flow-preview.wav", cancellationToken);
+        var result = await TranscribeDetailedInternalAsync(wav, "flow-preview.wav", cancellationToken, wordTimestamps);
         return result.Segments
             .Select(segment => new LocalWhisperSegment(
                 segment.Text,
@@ -32,7 +33,8 @@ public sealed class GroqTranscriber(HttpClient http)
     private async Task<MeetingGroqTranscription> TranscribeDetailedInternalAsync(
         byte[] audio,
         string fileName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool wordTimestamps = false)
     {
         const int freeTierUploadLimit = 25 * 1024 * 1024;
         if (audio.Length <= 44)
@@ -45,7 +47,8 @@ public sealed class GroqTranscriber(HttpClient http)
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new InvalidOperationException("Falta la credencial Flow/GroqApiKey en Credential Manager (o FLOW_GROQ_API_KEY solo para una prueba temporal).");
 
-        var native = await RustCore.EngineAsync<NativeTranscription>(new { operation = "groq_transcribe", apiKey, fileName }, audio, cancellationToken);
+        var native = await RustCore.EngineAsync<NativeTranscription>(
+            new { operation = "groq_transcribe", apiKey, fileName, wordTimestamps }, audio, cancellationToken);
         if (native.Available)
         {
             if (native.Error == "rate_limit") throw new GroqRateLimitException("Groq limitó temporalmente la tasa (429).");

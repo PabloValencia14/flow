@@ -83,17 +83,18 @@ class FlowEngine(
         check(hasMicrophonePermission()) { "Android aún no ha concedido permiso para el micrófono." }
         targetAppName = FlowTextAccessibilityService.currentTargetAppName()
         recorder.start()
-        recordingStartedAt = System.currentTimeMillis()
+        recordingStartedAt = android.os.SystemClock.elapsedRealtime()
         state = FlowState.RECORDING
         listener.onStateChanged(state)
         listener.onStatus("Grabando…")
     }
 
     fun finish() {
-        synchronized(this) {
+        val durationMs = synchronized(this) {
             if (state != FlowState.RECORDING) return
             state = FlowState.TRANSCRIBING
             listener.onStateChanged(state)
+            android.os.SystemClock.elapsedRealtime() - recordingStartedAt
         }
         executor.execute {
             try {
@@ -124,15 +125,18 @@ class FlowEngine(
                     )
                 }.getOrNull()
                 val finalText = DictationTextProcessor.expandSnippets(
-                    DictationTextProcessor.cleanFinal(corrected ?: raw, correctionOptions),
+                    DictationTextProcessor.cleanFinal(corrected ?: correctionInput, correctionOptions).ifBlank {
+                        DictationTextProcessor.cleanFinal(raw, correctionOptions)
+                    },
                     localStore.snippets()
                 )
+                check(finalText.isNotBlank()) { "No se obtuvo texto utilizable del dictado." }
                 val result = DictationResult(
                     id = UUID.randomUUID().toString(),
                     rawTranscript = raw,
                     text = finalText,
                     corrected = corrected != null && corrected != raw,
-                    durationMs = (System.currentTimeMillis() - recordingStartedAt).coerceAtLeast(0),
+                    durationMs = durationMs,
                     transcriptionModel = GroqApi.TRANSCRIPTION_MODEL,
                     correctionModel = corrected?.let { GroqApi.CORRECTION_MODEL }
                 )

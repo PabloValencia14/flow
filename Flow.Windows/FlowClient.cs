@@ -38,6 +38,7 @@ public sealed class FlowClient : IAsyncDisposable
     private readonly LocalOutbox _outbox = new();
     private readonly HttpClient _syncHttp = new();
     private readonly SemaphoreSlim _syncLock = new(1, 1);
+    private readonly CancellationTokenSource _syncShutdown = new();
     private readonly SemaphoreSlim _whisperCacheLock = new(1, 1);
     private readonly Stopwatch _recordingWatch = new();
     private LocalWhisperSession? _cachedWhisperSession;
@@ -61,6 +62,7 @@ public sealed class FlowClient : IAsyncDisposable
     private string _localRawTranscript = string.Empty;
     private bool _isFinishing;
     private nint _pasteTargetWindow;
+    private nint _pasteActivationSource;
     private string? _lastTargetAppName;
 
     public FlowClient(Action<string> status)
@@ -75,14 +77,15 @@ public sealed class FlowClient : IAsyncDisposable
     }
 
     public bool IsRecording { get; private set; }
+    internal bool IsFinishingDictation => _isFinishing;
     public string LocalDatabasePath => _outbox.DatabasePath;
     public string CurrentMicrophoneName => _audio.InputDeviceName;
     public TimeSpan CurrentRecordingDuration => _recordingWatch.Elapsed;
     public LocalOutbox Outbox => _outbox;
-    public bool UsesLocalTranscription => _activeTranscriptionProvider == "whisper";
     public string ActiveTranscriptPreviewMode => _activePreviewMode;
 
     public event Action<string>? TranscriptPreviewChanged;
+    internal event Action? CorrectionStarted;
     public event Action<string>? CaptureStatusChanged
     {
         add => _audio.CaptureStatusChanged += value;
@@ -95,10 +98,11 @@ public sealed class FlowClient : IAsyncDisposable
         new MeetingProcessor(_outbox, _transcriber, _meetingAnalyzer)
             .ImportAsync(path, title, DeviceId, _status, cancellationToken);
 
-    public void SetPasteTarget(nint windowHandle, string? appName = null)
+    public void SetPasteTarget(nint windowHandle, string? appName = null, nint activationSource = 0)
     {
         _pasteTargetWindow = windowHandle;
         _lastTargetAppName = appName;
+        _pasteActivationSource = activationSource;
     }
 
     public void ChangeMicrophone(string? deviceId) => _audio.ChangeDevice(deviceId);
@@ -112,7 +116,11 @@ public sealed class FlowClient : IAsyncDisposable
     public async Task StartDictationAsync()
     {
         if (IsRecording || _isFinishing) return;
-        if (_captureCleanupTask is { IsCompleted: false }) await _captureCleanupTask;
+        if (_captureCleanupTask is { } cleanup)
+        {
+            try { await cleanup; }
+            finally { _captureCleanupTask = null; }
+        }
 
         _activeTranscriptionProvider = await _outbox.GetSettingAsync(FlowSettingKeys.TranscriptionProvider, "groq") == "whisper"
             ? "whisper"
@@ -171,9 +179,9 @@ public sealed class FlowClient : IAsyncDisposable
         }
     }
 
-    public async Task<string?> FinishDictationAsync()
+    public async Task<DictationOutcome> FinishDictationAsync()
     {
-        if (!IsRecording) return null;
+        if (!IsRecording) return DictationOutcome.NoText;
         IsRecording = false;
         _isFinishing = true;
         _recordingWatch.Stop();
@@ -182,65 +190,60 @@ public sealed class FlowClient : IAsyncDisposable
         try
         {
             var durationSeconds = _recordingWatch.Elapsed.TotalSeconds;
-            string text;
-            if (_activeTranscriptionProvider == "whisper")
+            _localPreviewCancellation?.Cancel();
+            var snapshot = await _audio.StopAsSnapshotAsync();
+            await WaitForPreviewAsync();
+
+            if (snapshot.TotalLengthBytes < 1_100)
             {
-                _localPreviewCancellation?.Cancel();
-                var snapshot = await _audio.StopAsSnapshotAsync();
-                if (_localPreviewTask is not null)
-                {
-                    try { await _localPreviewTask; }
-                    catch (OperationCanceledException) { }
-                }
-                if (snapshot.TotalLengthBytes < 1_100)
-                {
-                    _status($"«{_audio.InputDeviceName}» no entregó audio suficiente. Prueba otro micrófono en Ajustes.");
-                    return null;
-                }
-                try
+                _status($"«{_audio.InputDeviceName}» no entregó audio suficiente. Prueba otro micrófono en Ajustes.");
+                return DictationOutcome.NoText;
+            }
+
+            var previewFallback = DictationTextProcessor.RemoveAsrArtifacts(_localRawTranscript);
+            string text;
+            try
+            {
+                if (_activeTranscriptionProvider == "whisper")
                 {
                     text = await TranscribeFinalLocalAsync(snapshot, CancellationToken.None);
+                    _activeTranscriptionModel = _localWhisperSession?.ModelIdentifier ?? _activeTranscriptionModel;
                 }
-                catch (InvalidOperationException) when (!string.IsNullOrWhiteSpace(_localRawTranscript))
+                else
                 {
-                    text = DictationTextProcessor.RemoveAsrArtifacts(_localRawTranscript);
-                    _status("La transcripción final falló. Se recuperó el texto de la vista previa.");
-                }
-                _activeTranscriptionModel = _localWhisperSession?.ModelIdentifier ?? _activeTranscriptionModel;
-            }
-            else
-            {
-                _localPreviewCancellation?.Cancel();
-                var wav = await _audio.StopAsWaveAsync();
-                if (_localPreviewTask is not null)
-                {
-                    try { await _localPreviewTask; }
-                    catch (OperationCanceledException) { }
-                }
-                if (wav.Length < 1_100)
-                {
-                    LogDiagnostic($"finish provider=groq skipped=short_wav bytes={wav.Length}");
-                    _status($"«{_audio.InputDeviceName}» no entregó audio suficiente. Prueba otro micrófono en Ajustes.");
-                    return null;
-                }
-                var previewFallback = DictationTextProcessor.RemoveAsrArtifacts(_localRawTranscript);
-                if (!AudioCapture.HasSpeechEnergy(wav) && string.IsNullOrWhiteSpace(previewFallback))
-                {
-                    LogDiagnostic($"finish provider=groq skipped=no_speech_energy bytes={wav.Length}");
-                    _status("No se detectó voz en el audio.");
-                    return null;
-                }
+                    // Long recordings may take noticeable time to resample.
+                    var wav = await Task.Run(() => AudioCapture.ToWhisperWave(snapshot, 0, snapshot.Raw.Length));
+                    if (!AudioCapture.HasSpeechEnergy(wav) && string.IsNullOrWhiteSpace(previewFallback))
+                    {
+                        LogDiagnostic($"finish provider=groq skipped=no_speech_energy bytes={wav.Length}");
+                        _status("No se detectó voz en el audio.");
+                        return DictationOutcome.NoText;
+                    }
 
-                _status($"Audio capturado ({wav.Length / 1024d:0.0} KB). Transcribiendo con Groq…");
-                text = await TranscribeGroqFinalWithRecoveryAsync(wav, previewFallback);
+                    _status("Transcribiendo con Groq…");
+                    text = await TranscribeGroqFinalAsync(wav);
+                }
+            }
+            catch (Exception error) when (!string.IsNullOrWhiteSpace(previewFallback) &&
+                                          error is InvalidOperationException or HttpRequestException or OperationCanceledException or JsonException)
+            {
+                LogDiagnostic($"finish provider={_activeTranscriptionProvider} final_failed type={error.GetType().Name}");
+                text = string.Empty;
+            }
+            var recoveredPreview = string.IsNullOrWhiteSpace(text) && !string.IsNullOrWhiteSpace(previewFallback);
+            if (recoveredPreview)
+            {
+                text = previewFallback;
+                LogDiagnostic($"finish provider={_activeTranscriptionProvider} preview_recovered=true");
             }
             if (string.IsNullOrWhiteSpace(text))
             {
                 LogDiagnostic($"finish provider={_activeTranscriptionProvider} empty_transcript=true preview_len={_localRawTranscript.Length}");
                 _status(_activeTranscriptionProvider == "whisper" ? "Whisper local no devolvió texto." : "Groq no devolvió texto.");
-                return null;
+                return DictationOutcome.NoText;
             }
 
+            CorrectionStarted?.Invoke();
             _status(_activeCorrectionProvider switch
             {
                 "ollama" => "Corrigiendo en el equipo con Ollama…",
@@ -262,9 +265,9 @@ public sealed class FlowClient : IAsyncDisposable
                 }
                 catch (Exception error) when (error is HttpRequestException or InvalidOperationException or JsonException or TaskCanceledException)
                 {
-                    _status(error.Message.Contains("404", StringComparison.Ordinal)
-                        ? $"Falta el modelo Ollama «{_activeCorrectionModel}» (descárgalo en Ajustes); se insertará la transcripción sin corregir."
-                        : "Ollama no está disponible; se insertará la transcripción local sin corregir.");
+                    correctionNotice = error.Message.Contains("404", StringComparison.Ordinal)
+                        ? $"Falta el modelo Ollama «{_activeCorrectionModel}»."
+                        : "Ollama no está disponible.";
                 }
             }
             else if (_activeCorrectionProvider == "openrouter")
@@ -276,21 +279,30 @@ public sealed class FlowClient : IAsyncDisposable
             }
             else
             {
-                correctedText = await _contextCorrector.TryCorrectAsync(correctionInput, _activeCorrectionContext, CancellationToken.None);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                try
+                {
+                    correctedText = await _contextCorrector.TryCorrectAsync(correctionInput, _activeCorrectionContext, timeout.Token);
+                }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                {
+                    correctionNotice = "La corrección de Groq agotó el tiempo de espera.";
+                }
             }
 
-            var finalText = DictationTextProcessor.CleanFinal(correctedText ?? text, correctionOptions);
-            finalText = DictationTextProcessor.ExpandSnippets(finalText, await _outbox.GetSnippetsAsync());
+            var snippets = await _outbox.GetSnippetsAsync();
+            var finalText = DictationTextProcessor.ExpandSnippets(
+                DictationTextProcessor.CleanFinal(correctedText ?? correctionInput, correctionOptions), snippets);
             if (string.IsNullOrWhiteSpace(finalText))
             {
                 finalText = DictationTextProcessor.CleanFinal(text, correctionOptions);
-                finalText = DictationTextProcessor.ExpandSnippets(finalText, await _outbox.GetSnippetsAsync());
+                finalText = DictationTextProcessor.ExpandSnippets(finalText, snippets);
             }
             if (string.IsNullOrWhiteSpace(finalText))
             {
                 LogDiagnostic($"finish provider={_activeTranscriptionProvider} empty_final_text=true");
                 _status("No se obtuvo texto utilizable del dictado.");
-                return null;
+                return DictationOutcome.NoText;
             }
 
             var dictationId = Guid.NewGuid().ToString();
@@ -316,20 +328,20 @@ public sealed class FlowClient : IAsyncDisposable
 
             try
             {
-                await _delivery.PasteAsync(finalText, _pasteTargetWindow);
+                await _delivery.PasteAsync(finalText, _pasteTargetWindow, _pasteActivationSource);
                 SoundManager.PlayPaste();
-                _status(correctionNotice is null
-                    ? "Texto insertado y guardado en la memoria local."
-                    : $"Texto insertado y guardado. {correctionNotice}");
+                var deliveryNotice = recoveredPreview ? "Vista previa insertada y guardada." : "Texto insertado y guardado.";
+                if (correctedText is null) correctionNotice ??= "Se aplicó la limpieza local.";
+                _status($"{deliveryNotice} {correctionNotice}".Trim());
+                return DictationOutcome.Pasted;
             }
             catch (Exception pasteError)
             {
                 LogDiagnostic($"paste_failed id={dictationId} err={pasteError.GetType().Name}");
-                _status($"Guardado en el historial (no se pudo pegar: {pasteError.Message})");
+                var saved = recoveredPreview ? "Vista previa guardada" : "Guardado en el historial";
+                _status($"{saved}. No se pudo pegar: {pasteError.Message}");
+                return DictationOutcome.Saved;
             }
-
-            await SyncPendingAsync();
-            return finalText;
         }
         finally
         {
@@ -344,7 +356,7 @@ public sealed class FlowClient : IAsyncDisposable
         IsRecording = false;
         _recordingWatch.Reset();
         _localPreviewCancellation?.Cancel();
-        _captureCleanupTask = CleanupCancelledCaptureAsync(_activeTranscriptionProvider == "whisper");
+        _captureCleanupTask = CleanupCancelledCaptureAsync();
         SoundManager.PlayStop();
         _status("Dictado cancelado.");
     }
@@ -455,7 +467,7 @@ public sealed class FlowClient : IAsyncDisposable
             var session = await EnsureLocalSessionAsync(cancellationToken);
             return session is null ? [] : await session.TranscribePreviewAsync(wav, cancellationToken);
         }
-        return await _transcriber.TranscribePreviewAsync(wav, cancellationToken);
+        return await _transcriber.TranscribePreviewAsync(wav, _activePreviewMode == "word", cancellationToken);
     }
 
     private async Task ProcessLocalWordTailAsync(CancellationToken cancellationToken)
@@ -465,7 +477,7 @@ public sealed class FlowClient : IAsyncDisposable
         await _localPreviewLock.WaitAsync(cancellationToken);
         try
         {
-            var probe = _audio.GetSnapshot(_localTailStartByte, null);
+            var probe = _audio.GetSnapshot(0, 0);
             if (probe.TotalLengthBytes == 0) return;
 
             var bytesPerSecond = Math.Max(probe.Format.AverageBytesPerSecond,
@@ -497,6 +509,7 @@ public sealed class FlowClient : IAsyncDisposable
             if (wav.Length <= 44) return;
 
             var segments = await TranscribePreviewSliceAsync(wav, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             _localLastWordSampleEndBytes = windowEndByte;
 
             var tailText = string.Join(" ", segments.Select(segment => segment.Text)).Trim();
@@ -576,6 +589,7 @@ public sealed class FlowClient : IAsyncDisposable
                 var window = _audio.GetSnapshot(startByte, endByte);
                 var wav = AudioCapture.ToWhisperWave(window, 0, window.Raw.Length);
                 var segments = await TranscribePreviewSliceAsync(wav, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 _localProcessedEndBytes = endByte;
                 _localNextEndBytes = endByte + stepBytes;
                 var chunkText = string.Join(" ", segments.Select(segment => segment.Text)).Trim();
@@ -593,34 +607,19 @@ public sealed class FlowClient : IAsyncDisposable
         }
     }
 
-    private async Task<string> TranscribeGroqFinalWithRecoveryAsync(byte[] wav, string previewFallback)
+    private async Task<string> TranscribeGroqFinalAsync(byte[] wav)
     {
-        for (var attempt = 1; ; attempt++)
+        // Keep the normal dictation bounded while allowing extra transfer time for long WAVs.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Clamp(18 + wav.Length / 320_000d, 20, 90)));
+        try
         {
-            try
-            {
-                var transcript = await _transcriber.TranscribeAsync(wav, CancellationToken.None);
-                if (!string.IsNullOrWhiteSpace(transcript))
-                    return transcript;
-
-                if (!string.IsNullOrWhiteSpace(previewFallback))
-                {
-                    LogDiagnostic($"groq_final_empty_fallback bytes={wav.Length} preview_len={previewFallback.Length}");
-                    return previewFallback;
-                }
-                return string.Empty;
-            }
-            catch (GroqRateLimitException) when (attempt == 1)
-            {
-                LogDiagnostic("groq_final_429_retry");
-                await Task.Delay(TimeSpan.FromMilliseconds(1_500));
-            }
-            catch (Exception error) when (!string.IsNullOrWhiteSpace(previewFallback) &&
-                                          error is GroqRateLimitException or HttpRequestException or TaskCanceledException)
-            {
-                LogDiagnostic($"groq_final_error_fallback type={error.GetType().Name}");
-                return previewFallback;
-            }
+            return await _transcriber.TranscribeAsync(wav, timeout.Token);
+        }
+        catch (GroqRateLimitException)
+        {
+            LogDiagnostic("groq_final_429_retry");
+            await Task.Delay(TimeSpan.FromMilliseconds(1_500), timeout.Token);
+            return await _transcriber.TranscribeAsync(wav, timeout.Token);
         }
     }
 
@@ -642,8 +641,7 @@ public sealed class FlowClient : IAsyncDisposable
     private async Task<string> TranscribeFinalLocalAsync(AudioCaptureSnapshot snapshot, CancellationToken cancellationToken)
     {
         var session = await EnsureLocalSessionAsync(cancellationToken);
-        var previewFallback = DictationTextProcessor.RemoveAsrArtifacts(_localRawTranscript);
-        if (session is null || snapshot.TotalLengthBytes == 0) return previewFallback;
+        if (session is null || snapshot.TotalLengthBytes == 0) return string.Empty;
         await _localPreviewLock.WaitAsync(cancellationToken);
         try
         {
@@ -657,13 +655,12 @@ public sealed class FlowClient : IAsyncDisposable
             if (totalBytes <= sliceLimitBytes)
             {
                 var fullWav = AudioCapture.ToWhisperWave(snapshot, 0, checked((int)totalBytes));
-                if (!AudioCapture.HasSpeechEnergy(fullWav) && string.IsNullOrWhiteSpace(previewFallback))
+                if (!AudioCapture.HasSpeechEnergy(fullWav))
                 {
                     LogDiagnostic($"finish provider=whisper skipped=no_speech_energy bytes={fullWav.Length}");
                     return string.Empty;
                 }
-                var fullText = DictationTextProcessor.RemoveAsrArtifacts(await session.TranscribeFinalAsync(fullWav, cancellationToken));
-                return string.IsNullOrWhiteSpace(fullText) ? previewFallback : fullText;
+                return DictationTextProcessor.RemoveAsrArtifacts(await session.TranscribeFinalAsync(fullWav, cancellationToken));
             }
 
             var sliceStepBytes = (long)Math.Round(bytesPerSecond * FinalTailSliceMilliseconds / 1_000d);
@@ -689,8 +686,7 @@ public sealed class FlowClient : IAsyncDisposable
                 if (end >= totalBytes) break;
                 cursor = end;
             }
-            var resolved = DictationTextProcessor.RemoveAsrArtifacts(merged);
-            return string.IsNullOrWhiteSpace(resolved) ? previewFallback : resolved;
+            return DictationTextProcessor.RemoveAsrArtifacts(merged);
         }
         finally
         {
@@ -707,6 +703,9 @@ public sealed class FlowClient : IAsyncDisposable
 
     private static string MergeTranscriptChunks(string existing, string incoming)
     {
+        if (RustCore.TryInvoke<string>(new { operation = "merge_transcript", original = existing, text = incoming }, out var native))
+            return native;
+
         var currentWords = existing.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         var newWords = incoming.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (currentWords.Length == 0) return string.Join(" ", newWords);
@@ -742,19 +741,23 @@ public sealed class FlowClient : IAsyncDisposable
     private static string NormalizeTranscriptWord(string word) =>
         new(word.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
 
-    private async Task CleanupCancelledCaptureAsync(bool localTranscription)
+    private async Task WaitForPreviewAsync()
+    {
+        if (_localPreviewTask is null) return;
+        try { await _localPreviewTask; }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is InvalidOperationException or HttpRequestException or JsonException)
+        {
+            LogDiagnostic($"preview_failed provider={_activeTranscriptionProvider} type={error.GetType().Name}");
+        }
+    }
+
+    private async Task CleanupCancelledCaptureAsync()
     {
         try
         {
-            if (localTranscription)
-                await _audio.StopAsSnapshotAsync(0, 0);
-            else
-                await _audio.StopAsWaveAsync();
-            if (_localPreviewTask is not null)
-            {
-                try { await _localPreviewTask; }
-                catch (OperationCanceledException) { }
-            }
+            await _audio.StopAsSnapshotAsync(0, 0);
+            await WaitForPreviewAsync();
         }
         finally
         {
@@ -780,9 +783,16 @@ public sealed class FlowClient : IAsyncDisposable
         _localWhisperSession = null;
     }
 
-    public async Task<SyncSummary> SyncPendingAsync()
+    public async Task<SyncSummary> SyncPendingAsync(bool reportStatus = true)
     {
-        if (!await _syncLock.WaitAsync(0)) return SyncSummary.NotRun;
+        if (_syncShutdown.IsCancellationRequested || !await _syncLock.WaitAsync(0)) return SyncSummary.NotRun;
+        var cancellationToken = _syncShutdown.Token;
+        void ReportStatus(string message)
+        {
+            if (reportStatus && !IsRecording && !_isFinishing && !cancellationToken.IsCancellationRequested)
+                _status(message);
+        }
+
         var uploaded = 0;
         var pulledCount = 0;
         try
@@ -791,15 +801,15 @@ public sealed class FlowClient : IAsyncDisposable
             if (string.IsNullOrWhiteSpace(server)) return SyncSummary.NotConfigured;
             if (!IsValidFlowHubBaseUrl(server))
             {
-                _status("URL de FlowHub no válida.");
+                ReportStatus("URL de FlowHub no válida.");
                 return new SyncSummary(0, 0, "URL no válida");
             }
 
             await _outbox.EnsureSyncSnapshotAsync();
             var token = FlowHubToken;
-            if (!await RegisterDeviceAsync(server, token))
+            if (!await RegisterDeviceAsync(server, token, cancellationToken))
             {
-                _status("FlowHub no disponible o token inválido.");
+                ReportStatus("FlowHub no disponible o token inválido.");
                 return new SyncSummary(0, 0, "Registro rechazado");
             }
 
@@ -817,7 +827,7 @@ public sealed class FlowClient : IAsyncDisposable
                     operation = item.Operation,
                     payload = JsonDocument.Parse(item.PayloadJson).RootElement.Clone()
                 }).ToArray();
-                var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_push", serverUrl = server, token, push = new { deviceId = DeviceId, operations } }, null, CancellationToken.None);
+                var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_push", serverUrl = server, token, push = new { deviceId = DeviceId, operations } }, null, cancellationToken);
                 if (native.Available)
                 {
                     if (native.Error is not null) return new SyncSummary(0, 0, $"FlowHub: {native.Error} ({native.Status})");
@@ -828,11 +838,11 @@ public sealed class FlowClient : IAsyncDisposable
                 using var request = new HttpRequestMessage(HttpMethod.Post, $"{server.TrimEnd('/')}/v1/sync/push");
                 request.Content = JsonContent.Create(new { deviceId = DeviceId, operations });
                 AddAuthorization(request, token);
-                using var response = await _syncHttp.SendAsync(request);
-                var body = await response.Content.ReadAsStringAsync();
+                using var response = await _syncHttp.SendAsync(request, cancellationToken);
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
                 if (!response.IsSuccessStatusCode)
                 {
-                    _status($"Sync pendiente ({(int)response.StatusCode}); la cola local se conserva.");
+                    ReportStatus($"Sync pendiente ({(int)response.StatusCode}); la cola local se conserva.");
                     return new SyncSummary(0, 0, $"HTTP {(int)response.StatusCode}");
                 }
 
@@ -841,7 +851,7 @@ public sealed class FlowClient : IAsyncDisposable
                 acknowledged.IntersectWith(pending.Select(item => item.EventId));
                 if (acknowledged.Count == 0)
                 {
-                    _status("FlowHub no confirmó las operaciones; la cola se conserva.");
+                    ReportStatus("FlowHub no confirmó las operaciones; la cola se conserva.");
                     return new SyncSummary(0, 0, "Confirmación vacía");
                 }
                 await _outbox.RemoveAsync(acknowledged);
@@ -855,7 +865,7 @@ public sealed class FlowClient : IAsyncDisposable
             foreach (var meeting in (await _outbox.GetMeetingsWithAudioAsync(50))
                 .Where(item => pendingMeetingIds.Contains(item.Id) || !item.IsSynced))
             {
-                var audio = await UploadMeetingAudioAsync(server, meeting, token);
+                var audio = await UploadMeetingAudioAsync(server, meeting, token, cancellationToken);
                 if (audio is not null)
                 {
                     syncErrors.Add($"Audio de «{meeting.Title}»: {audio}");
@@ -873,9 +883,9 @@ public sealed class FlowClient : IAsyncDisposable
             (int Count, long ServerSequence, string? Error) pulled;
             try
             {
-                pulled = await PullAsync(server, token);
+                pulled = await PullAsync(server, token, cancellationToken);
             }
-            catch (Exception error)
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
             {
                 pulled = (0, 0, error.Message);
             }
@@ -888,22 +898,22 @@ public sealed class FlowClient : IAsyncDisposable
                 var firstError = syncErrors[0];
                 if (syncErrors.Count > 1)
                     firstError += $" (y {syncErrors.Count - 1} error(es) más)";
-                _status($"Sincronización parcial: {firstError}");
+                ReportStatus($"Sincronización parcial: {firstError}");
                 return new SyncSummary(uploaded, pulled.Count, string.Join(Environment.NewLine, syncErrors));
             }
-            _status(uploaded > 0 || pulled.Count > 0
+            ReportStatus(uploaded > 0 || pulled.Count > 0
                 ? "Flow sincronizado entre dispositivos."
                 : "FlowHub conectado; no hay cambios pendientes.");
             return new SyncSummary(uploaded, pulled.Count);
         }
         catch (HttpRequestException error)
         {
-            _status("FlowHub no disponible; el dictado sigue guardado localmente.");
+            ReportStatus("FlowHub no disponible; el dictado sigue guardado localmente.");
             return new SyncSummary(uploaded, pulledCount, error.Message);
         }
         catch (Exception error)
         {
-            _status("No se pudo completar la sincronización.");
+            ReportStatus("No se pudo completar la sincronización.");
             return new SyncSummary(uploaded, pulledCount, error.Message);
         }
         finally { _syncLock.Release(); }
@@ -958,13 +968,13 @@ public sealed class FlowClient : IAsyncDisposable
         return octets.Length == 4 && octets[0] == 100 && octets[1] is >= 64 and <= 127;
     }
 
-    private async Task<bool> RegisterDeviceAsync(string server, string? token)
+    private async Task<bool> RegisterDeviceAsync(string server, string? token, CancellationToken cancellationToken)
     {
         var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_register", serverUrl = server, token, device = new
         {
             deviceId = DeviceId, name = "MSI Pablo", platform = "windows",
             version = typeof(FlowClient).Assembly.GetName().Version?.ToString() ?? "unknown"
-        } }, null, CancellationToken.None);
+        } }, null, cancellationToken);
         if (native.Available) return native.Error is null;
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{server.TrimEnd('/')}/v1/devices");
         request.Content = JsonContent.Create(new
@@ -975,14 +985,14 @@ public sealed class FlowClient : IAsyncDisposable
             version = typeof(FlowClient).Assembly.GetName().Version?.ToString() ?? "unknown"
         });
         AddAuthorization(request, token);
-        using var response = await _syncHttp.SendAsync(request);
+        using var response = await _syncHttp.SendAsync(request, cancellationToken);
         return response.IsSuccessStatusCode;
     }
 
-    private async Task<(int Count, long ServerSequence, string? Error)> PullAsync(string server, string? token)
+    private async Task<(int Count, long ServerSequence, string? Error)> PullAsync(string server, string? token, CancellationToken cancellationToken)
     {
         var sequence = await _outbox.GetServerSequenceAsync();
-        var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_pull", serverUrl = server, token, after = sequence, limit = 500 }, null, CancellationToken.None);
+        var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_pull", serverUrl = server, token, after = sequence, limit = 500 }, null, cancellationToken);
         if (native.Available)
         {
             if (native.Error is not null) return (0, sequence, $"FlowHub: {native.Error} ({native.Status})");
@@ -993,8 +1003,8 @@ public sealed class FlowClient : IAsyncDisposable
         }
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{server.TrimEnd('/')}/v1/sync/pull?after={sequence}&limit=500");
         AddAuthorization(request, token);
-        using var response = await _syncHttp.SendAsync(request);
-        var body = await response.Content.ReadAsStringAsync();
+        using var response = await _syncHttp.SendAsync(request, cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode) return (0, sequence, $"HTTP {(int)response.StatusCode}");
 
         using var document = JsonDocument.Parse(body);
@@ -1046,13 +1056,13 @@ public sealed class FlowClient : IAsyncDisposable
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
-    private async Task<string?> UploadMeetingAudioAsync(string server, MeetingHistoryItem meeting, string? token)
+    private async Task<string?> UploadMeetingAudioAsync(string server, MeetingHistoryItem meeting, string? token, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(meeting.AudioPath)) return null;
         if (!File.Exists(meeting.AudioPath)) return "Falta el archivo local de audio de la reunión.";
         try
         {
-            var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_audio", serverUrl = server, token, meetingId = meeting.Id, audioPath = meeting.AudioPath, fileName = meeting.AudioFileName ?? Path.GetFileName(meeting.AudioPath), sha256 = meeting.AudioSha256 }, null, CancellationToken.None);
+            var native = await RustCore.EngineAsync<JsonElement>(new { operation = "hub_audio", serverUrl = server, token, meetingId = meeting.Id, audioPath = meeting.AudioPath, fileName = meeting.AudioFileName ?? Path.GetFileName(meeting.AudioPath), sha256 = meeting.AudioSha256 }, null, cancellationToken);
             if (native.Available) return native.Error is null ? null : $"FlowHub: {native.Error} ({native.Status})";
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{server.TrimEnd('/')}/v1/meetings/{Uri.EscapeDataString(meeting.Id)}/audio?filename={Uri.EscapeDataString(meeting.AudioFileName ?? Path.GetFileName(meeting.AudioPath))}");
             var content = new StreamContent(File.OpenRead(meeting.AudioPath));
@@ -1060,11 +1070,11 @@ public sealed class FlowClient : IAsyncDisposable
             request.Content = content;
             if (!string.IsNullOrWhiteSpace(meeting.AudioSha256)) request.Headers.Add("X-Flow-SHA256", meeting.AudioSha256);
             AddAuthorization(request, token);
-            using var response = await _syncHttp.SendAsync(request);
+            using var response = await _syncHttp.SendAsync(request, cancellationToken);
             if (response.IsSuccessStatusCode) return null;
             return $"HTTP {(int)response.StatusCode}";
         }
-        catch (Exception error) { return error.Message; }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested) { return error.Message; }
     }
 
     private static string ContentType(string extension) => extension.ToLowerInvariant() switch
@@ -1079,6 +1089,7 @@ public sealed class FlowClient : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _syncShutdown.Cancel();
         _localPreviewCancellation?.Cancel();
         if (_captureCleanupTask is { IsCompleted: false })
         {
@@ -1089,8 +1100,7 @@ public sealed class FlowClient : IAsyncDisposable
         {
             try
             {
-                if (_activeTranscriptionProvider == "whisper") await _audio.StopAsSnapshotAsync(0, 0);
-                else await _audio.StopAsWaveAsync();
+                await _audio.StopAsSnapshotAsync(0, 0);
             }
             catch { }
         }
@@ -1104,12 +1114,16 @@ public sealed class FlowClient : IAsyncDisposable
         _cachedWhisperSession = null;
         _whisperCacheLock.Dispose();
         _audio.Dispose();
+        await _syncLock.WaitAsync();
         _syncHttp.Dispose();
         _syncLock.Dispose();
+        _syncShutdown.Dispose();
         _localPreviewLock.Dispose();
         _localCorrector.Dispose();
     }
 }
+
+public enum DictationOutcome { NoText, Saved, Pasted }
 
 public sealed record SyncSummary(int Uploaded, int Pulled, string? Error = null)
 {

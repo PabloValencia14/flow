@@ -59,8 +59,9 @@ public partial class RecordingIndicatorWindow : Window
         WaveBarsContainer.ApplyTheme(isLight);
         var indicatorBrushKey = _indicatorState switch
         {
-            "processing" => "BrushAccentWarning",
+            "processing" or "notice" => "BrushAccentWarning",
             "success" => "BrushAccentSuccess",
+            "failed" => "BrushAccentRecording",
             _ => "BrushIslandInk"
         };
         var indicatorBrush = (SolidColorBrush)FindResource(indicatorBrushKey);
@@ -85,6 +86,8 @@ public partial class RecordingIndicatorWindow : Window
         _wordByWordPreview = wordByWordPreview;
         _lastPreviewText = string.Empty;
         DurationLabel.Text = "0:00";
+        FinishBtn.IsEnabled = true;
+        CancelBtn.IsEnabled = true;
         Width = 404;
         Height = 208;
         PillBorder.Width = 344;
@@ -114,7 +117,7 @@ public partial class RecordingIndicatorWindow : Window
             return;
         }
 
-        if (!IsVisible || !_showTranscriptPreview || string.IsNullOrWhiteSpace(text)) return;
+        if (!IsVisible || _indicatorState != "recording" || !_showTranscriptPreview || string.IsNullOrWhiteSpace(text)) return;
         const int previewLimit = 900;
         var preview = text.Length > previewLimit ? $"...{text[^previewLimit..]}" : text;
         if (preview == _lastPreviewText) return;
@@ -131,33 +134,54 @@ public partial class RecordingIndicatorWindow : Window
         TranscriptPreviewScroll.ScrollToEnd();
     }
 
-    public void ShowProcessing(bool localTranscription = false)
+    public void ShowProcessing()
     {
         _indicatorState = "processing";
         _acceptAudioLevels = false;
         _durationTimer.Stop();
-        DurationLabel.Text = localTranscription ? "Procesando" : "Transcribiendo";
+        DurationLabel.Text = "Transcribiendo";
+        FinishBtn.IsEnabled = false;
+        CancelBtn.IsEnabled = false;
         WaveBarsContainer.Width = 124;
         WaveBarsContainer.BeginProcessing();
         PulseDot.Fill = (SolidColorBrush)FindResource("BrushAccentWarning");
         PulseRing.Fill = (SolidColorBrush)FindResource("BrushAccentWarning");
     }
 
-    public async Task ShowSuccessAsync()
+    internal void ShowCorrection()
     {
-        var generation = _visualGeneration;
-        _indicatorState = "success";
+        if (_indicatorState == "processing") DurationLabel.Text = "Corrigiendo";
+    }
+
+    internal Task ShowOutcomeAsync(DictationOutcome outcome) => outcome switch
+    {
+        DictationOutcome.Pasted => ShowCompletionAsync("Pegado", "success", 900),
+        DictationOutcome.Saved => ShowCompletionAsync("Guardado en historial", "notice", 1_700),
+        _ => ShowCompletionAsync("Sin texto", "notice", 1_500)
+    };
+
+    internal Task ShowFailureAsync(string label) => ShowCompletionAsync(label, "failed", 1_800);
+
+    private async Task ShowCompletionAsync(string label, string state, int milliseconds)
+    {
+        var generation = ++_visualGeneration;
+        _indicatorState = state;
         StopVisuals();
         _showTranscriptPreview = false;
-        if (!IsVisible) return;
-        if (_lastPreviewText.Length > 0)
-            RenderTranscriptPreview(_lastPreviewText, _lastPreviewText, settled: true);
-        DurationLabel.Text = "[OK]";
+        FinishBtn.IsEnabled = false;
+        CancelBtn.IsEnabled = false;
+        _lastPreviewText = string.Empty;
+        TranscriptPreviewScroll.Visibility = Visibility.Collapsed;
+        DurationLabel.Text = label;
         WaveBarsContainer.Visibility = Visibility.Collapsed;
-        PulseDot.Fill = (SolidColorBrush)FindResource("BrushAccentSuccess");
-        PulseRing.Fill = (SolidColorBrush)FindResource("BrushAccentSuccess");
+        ApplyTheme(ThemeManager.IsLightActive);
+        if (!IsVisible)
+        {
+            PositionTopCenter();
+            AnimateIn();
+        }
 
-        await Task.Delay(750);
+        await Task.Delay(milliseconds);
         if (generation == _visualGeneration) AnimateOut();
     }
 
