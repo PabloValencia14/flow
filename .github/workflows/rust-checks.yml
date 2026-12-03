@@ -2,7 +2,7 @@ name: Rust checks
 
 on:
   push:
-    branches: [migration/rust, main]
+    branches: [main]
     paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', '.github/workflows/rust-checks.yml']
   pull_request:
     paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', '.github/workflows/rust-checks.yml']

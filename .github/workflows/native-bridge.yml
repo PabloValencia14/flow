@@ -1,7 +1,7 @@
 name: Native bridge checks
 on:
   push:
-    branches: [migration/rust]
+    branches: [main]
     paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', 'tests/Flow.Windows.Checks/**', 'installer/**', '.github/workflows/native-bridge.yml']
   pull_request:
     paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', 'Flow.Windows/**', 'Flow.Android/**', 'tests/Flow.Windows.Checks/**', 'installer/**', '.github/workflows/native-bridge.yml']

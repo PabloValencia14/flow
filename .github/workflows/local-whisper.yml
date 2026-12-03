@@ -1,7 +1,7 @@
 name: Local Whisper checks
 on:
   push:
-    branches: [migration/rust]
+    branches: [main]
     paths: ['crates/flow-core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/local-whisper.yml']
   pull_request:
     paths: ['crates/flow-core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/local-whisper.yml']

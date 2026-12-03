@@ -1,6 +1,6 @@
-# Migración de Flow a Rust — estado de trabajo
+# Migración de Flow a Rust — estado actual
 
-Rama: migration/rust. PR #3. No sustituir todavía la versión estable.
+La rama principal es `main` y contiene la aplicación Rust. La rama `legacy` conserva la última versión C# independiente.
 
 ## Implementación
 
