@@ -3,9 +3,9 @@ name: Windows checks
 on:
   push:
     branches: [main]
-    paths: ['Flow.Windows/**', 'tests/Flow.Windows.Checks/**', '.github/workflows/windows-checks.yml']
+    paths: ['Flow.Core/**', 'Flow.Windows/**', 'tests/Flow.Windows.Checks/**', '.github/workflows/windows-checks.yml']
   pull_request:
-    paths: ['Flow.Windows/**', 'tests/Flow.Windows.Checks/**', '.github/workflows/windows-checks.yml']
+    paths: ['Flow.Core/**', 'Flow.Windows/**', 'tests/Flow.Windows.Checks/**', '.github/workflows/windows-checks.yml']
 
 permissions:
   contents: read
@@ -18,5 +18,12 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '9.0.x'
-      - name: Build and check isolated history
+      - name: Set up Rust for Windows x64
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          rustup default stable
+      - name: Check Rust core
+        working-directory: Flow.Core
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+      - name: Check Windows client and native audio integration
         run: dotnet run --project tests/Flow.Windows.Checks -c Release

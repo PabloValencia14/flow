@@ -20,6 +20,9 @@ $dotnet = Get-Command dotnet.exe -ErrorAction SilentlyContinue
 if ($null -eq $dotnet) {
     throw 'Se necesita .NET SDK 9 para generar el instalador autocontenido.'
 }
+if (-not (Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
+    throw 'Se necesita Rust con Cargo para compilar Flow.Core. Consulta las instrucciones de desarrollo de Windows.'
+}
 
 if ($Clean -and (Test-Path -LiteralPath $outputRoot)) {
     $installerParent = [IO.Path]::GetFullPath((Join-Path $installerRoot 'release'))
@@ -35,6 +38,9 @@ Write-Host 'Publicando Flow.Windows como aplicación autocontenida win-x64…' -
 & $dotnet.Source publish $project -c Release -r win-x64 --self-contained true -o $payload --nologo | Out-Host
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $payload 'Flow.Windows.exe'))) {
     throw 'La publicación de Flow.Windows ha fallado.'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $payload 'flow_core.dll'))) {
+    throw 'La publicación de Flow.Windows no incluye flow_core.dll.'
 }
 
 # Keep a standalone ICO beside the executable so Start Menu shortcuts do not

@@ -1,0 +1,3 @@
+[target.x86_64-pc-windows-msvc]
+# Bundle the C runtime so the Rust DLL does not add a redistributable requirement.
+rustflags = ["-C", "target-feature=+crt-static"]

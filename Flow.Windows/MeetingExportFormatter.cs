@@ -1,38 +1,41 @@
 namespace Flow.Windows;
 
-using System.IO;
-
 public static class MeetingExportFormatter
 {
     public static string Markdown(MeetingHistoryItem meeting)
-    {
-        var lines = new List<string>
+        => NativeTextRules.Invoke<string>(new
         {
-            $"# {meeting.Title}", "", $"Fecha: {meeting.StartedAt:dd/MM/yyyy HH:mm} UTC", $"Flow meeting ID: `{meeting.Id}`", "",
-            "## Resumen", "", meeting.Summary ?? "—", "", "## Participantes", "",
-            meeting.Participants.Count > 0 ? string.Join(", ", meeting.Participants) : "—", "", "## Acuerdos", ""
-        };
-        lines.AddRange(meeting.Agreements.Count > 0 ? meeting.Agreements.Select(item => $"- {item}") : ["- —"]);
-        lines.AddRange(["", "## Tareas", ""]);
-        lines.AddRange(meeting.Tasks.Count > 0 ? meeting.Tasks.Select(item => $"- [ ] {item}") : ["- [ ] —"]);
-        lines.AddRange(["", "## Transcripción", ""]);
-        lines.AddRange(meeting.Segments.Count > 0
-            ? meeting.Segments.OrderBy(item => item.StartMs).Select(item => $"- **[{Timestamp(item.StartMs)}] {item.Speaker}:** {item.Text}")
-            : [meeting.Transcript ?? "—"]);
-        return string.Join(Environment.NewLine, lines) + Environment.NewLine;
-    }
+            Operation = "export_meeting_markdown",
+            Meeting = new
+            {
+                meeting.Title,
+                Date = $"{meeting.StartedAt:dd/MM/yyyy HH:mm}",
+                meeting.Id,
+                meeting.Summary,
+                meeting.Transcript,
+                Participants = meeting.Participants.Select(item => item ?? string.Empty),
+                Agreements = meeting.Agreements.Select(item => item ?? string.Empty),
+                Tasks = meeting.Tasks.Select(item => item ?? string.Empty),
+                Segments = GetSegments(meeting)
+            }
+        });
 
-    public static string Text(MeetingHistoryItem meeting) => meeting.Segments.Count > 0
-        ? string.Join(Environment.NewLine + Environment.NewLine, meeting.Segments.OrderBy(item => item.StartMs).Select(item => $"[{Timestamp(item.StartMs)}] {item.Speaker}: {item.Text}"))
-        : meeting.Transcript ?? string.Empty;
+    public static string Text(MeetingHistoryItem meeting)
+        => NativeTextRules.Invoke<string>(new
+        {
+            Operation = "export_meeting_text",
+            meeting.Transcript,
+            Segments = GetSegments(meeting)
+        });
 
-    public static string SafeName(string value) => string.IsNullOrWhiteSpace(value)
-        ? "reunion"
-        : string.Concat(value.Trim().Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character));
+    public static string SafeName(string value)
+        => NativeTextRules.Invoke<string>(new { Operation = "safe_windows_name", Value = value ?? string.Empty });
 
-    private static string Timestamp(long milliseconds)
-    {
-        var seconds = Math.Max(0, milliseconds / 1_000);
-        return $"{seconds / 60:00}:{seconds % 60:00}";
-    }
+    private static object GetSegments(MeetingHistoryItem meeting)
+        => meeting.Segments.Select(segment => new
+        {
+            Speaker = segment.Speaker ?? string.Empty,
+            segment.StartMs,
+            Text = segment.Text ?? string.Empty
+        });
 }

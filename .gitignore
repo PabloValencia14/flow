@@ -7,6 +7,7 @@
 Flow.Android/local.properties
 FlowHub/publish/
 FlowHub/publish-*/
+Flow.Core/target/
 installer/payload/
 
 # Datos locales, credenciales y configuración de cada equipo
