@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -316,7 +317,8 @@ public partial class RecordingIndicatorWindow : Window
         }
     }
 
-    private static bool IsWacOsNotchActive() => FindWindow("ShellIlha", null) != 0;
+    private static bool IsWacOsNotchActive() =>
+        FindWindow("ShellIlha", null) != 0 || Process.GetProcessesByName("WacOSShell").Length > 0;
 
     private void PublishNotchState(bool force)
     {
