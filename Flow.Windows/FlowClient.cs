@@ -291,8 +291,8 @@ public sealed class FlowClient : IAsyncDisposable
             }
 
             var snippets = await _outbox.GetSnippetsAsync();
-            var finalText = DictationTextProcessor.ExpandSnippets(
-                DictationTextProcessor.CleanFinal(correctedText ?? correctionInput, correctionOptions), snippets);
+            var cleanText = DictationTextProcessor.CleanFinal(correctedText ?? correctionInput, correctionOptions);
+            var finalText = DictationTextProcessor.ExpandSnippets(cleanText, snippets);
             if (string.IsNullOrWhiteSpace(finalText))
             {
                 finalText = DictationTextProcessor.CleanFinal(text, correctionOptions);
@@ -303,6 +303,12 @@ public sealed class FlowClient : IAsyncDisposable
                 LogDiagnostic($"finish provider={_activeTranscriptionProvider} empty_final_text=true");
                 _status("No se obtuvo texto utilizable del dictado.");
                 return DictationOutcome.NoText;
+            }
+            if (finalText == cleanText && correctionOptions.FormatText &&
+                DictationCorrectionContext.GetApplicationCategory(_lastTargetAppName) != DictationStyleCatalog.CodeCategory &&
+                RustCore.TryInvoke<string>(new { operation = "finish_prose", text = finalText, options = correctionOptions }, out var punctuated))
+            {
+                finalText = punctuated;
             }
 
             var dictationId = Guid.NewGuid().ToString();

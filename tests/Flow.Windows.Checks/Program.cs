@@ -58,6 +58,13 @@ try
             "El puente Rust une las ventanas de voz por el fragmento compartido");
         var missingKey = await RustCore.EngineAsync<string>(new { operation = "groq_transcribe" }, null, CancellationToken.None);
         Check(missingKey.Available && missingKey.Error == "missing_credential", "El puente de motores Rust responde sin acceder a la red");
+        var correctionWithoutKey = await RustCore.EngineAsync<string>(
+            new { operation = "groq_correct_windows_dictation" }, null, CancellationToken.None);
+        Check(correctionWithoutKey.Available && correctionWithoutKey.Error == "missing_credential",
+            "La corrección Groq de Windows usa el puente Rust");
+        Check(RustCore.TryInvoke<string>(new { operation = "finish_prose", text = "Esto lo estoy dictando entero" }, out var prose, strict: true) &&
+              prose == "Esto lo estoy dictando entero.",
+            "El posprocesado de Windows puede cerrar una frase sin puntuación");
         var noOpenRouterKey = await RustCore.EngineAsync<string>(
             new { operation = "openrouter_correct", model = "openrouter/free" }, null, CancellationToken.None);
         Check(noOpenRouterKey.Available && noOpenRouterKey.Error == "missing_credential",

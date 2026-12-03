@@ -7,7 +7,7 @@ namespace Flow.Windows;
 
 public sealed class GroqContextCorrector(HttpClient http)
 {
-    public const string Model = "openai/gpt-oss-20b";
+    public const string Model = "openai/gpt-oss-120b";
 
     public async Task<string?> TryCorrectAsync(string transcript, DictationCorrectionContext? context, CancellationToken cancellationToken)
     {
@@ -19,7 +19,9 @@ public sealed class GroqContextCorrector(HttpClient http)
 
         var correctionContext = context ?? new DictationCorrectionContext(null, [], new DictationCorrectionOptions());
 
-        var native = await RustCore.EngineAsync<string>(RustCore.CorrectionRequest("groq_correct", transcript, correctionContext, apiKey), null, cancellationToken);
+        var native = await RustCore.EngineAsync<string>(
+            RustCore.CorrectionRequest("groq_correct_windows_dictation", transcript, correctionContext, apiKey),
+            null, cancellationToken);
         if (native.Available) return native.Error is null ? native.Value : null;
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/chat/completions");
@@ -30,7 +32,6 @@ public sealed class GroqContextCorrector(HttpClient http)
             model = Model,
             temperature = 0.0,
             reasoning_effort = "low",
-            reasoning_format = "hidden",
             max_completion_tokens = 2048,
             messages = new[]
             {

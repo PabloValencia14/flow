@@ -14,6 +14,15 @@ static SPACE_BEFORE_PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r
 static MANY_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[ \t]{2,}"#).expect("ManySpaces regex"));
 static MANY_LINE_BREAKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\n{3,}"#).expect("ManyLineBreaks regex"));
 static ADJACENT_REPEATED_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)\b(?P<word>\p{L}+)[ \t]+\k<word>\b"#).expect("AdjacentRepeatedWord regex"));
+static ADJACENT_RESTART: LazyLock<regex::Regex> = LazyLock::new(|| {
+    let pairs = ["no sé", "creo que", "lo que quiero", "a ver", "es que"]
+        .map(|phrase| {
+            let phrase = phrase.replace(' ', r"[ \t]+");
+            format!(r"({phrase})(?:[ \t]+|,[ \t]*){phrase}")
+        })
+        .join("|");
+    regex::Regex::new(&format!(r"(?i)\b(?:{pairs})\b")).expect("Repeated dictation restart")
+});
 static MODEL_WRAPPER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)^\s*(?:```(?:text|plaintext)?\s*)?(?:texto final|respuesta)\s*:\s*|\s*```\s*$"#).expect("ModelWrapper regex"));
 static ASSISTANT_REPLY_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)^\s*(?:aquí tienes(?: la corrección| el texto)?|te dejo(?: la corrección| el texto)?|he corregido|(?:texto|resultado) (?:corregido|editado|final)\s*(?:es|:)|la (?:transcripción|corrección)(?: final| corregida)?\s*(?:es|:)|este es el texto(?: final| corregido)?\s*(?:es|:)|(?:por supuesto|claro)[,!:.]\s*(?:aquí|te|la (?:transcripción|corrección)|el texto)|lo siento[,!:]|como (?:ia|modelo)|espero que)\b"#).expect("AssistantReplyPrefix regex"));
 static ASSISTANT_REPLY_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?im)^\s*(?:aquí tienes(?: la corrección| el texto)?|te dejo(?: la corrección| el texto)?|he corregido|(?:texto|resultado) (?:corregido|editado|final)\s*(?:es|:)|la (?:transcripción|corrección)(?: final| corregida)?\s*(?:es|:)|este es el texto(?: final| corregido)?\s*(?:es|:)|nota\s*:|explicación\s*:|si quieres que|espero que)"#).expect("AssistantReplyMarker regex"));
@@ -59,7 +68,10 @@ fn line_endings(text: &str) -> String {
 }
 fn stutters(mut text: String) -> String {
     for _ in 0..3 {
-        let next = ADJACENT_REPEATED_WORD.replace_all(&text, |matched: &fancy_regex::Captures<'_>| {
+        let restarts = ADJACENT_RESTART.replace_all(&text, |matched: &regex::Captures<'_>| {
+            matched.iter().skip(1).flatten().next().expect("Matched restart").as_str().to_owned()
+        });
+        let next = ADJACENT_REPEATED_WORD.replace_all(&restarts, |matched: &fancy_regex::Captures<'_>| {
             if fidelity::meaningful_repetition(&matched["word"]) {
                 matched[0].to_owned()
             } else {
@@ -107,6 +119,27 @@ pub fn clean_final(text: &str, options: &CorrectionOptions) -> String {
     });
     normalize(&text).trim_matches([' ', '\t', ',', ';', ':']).to_owned()
 }
+/// Finish a prose dictation when neither the recognizer nor the editor added
+/// a closing mark. Leave short fragments, lists and trailing literals alone.
+pub fn finish_prose(text: &str, options: &CorrectionOptions) -> String {
+    let text = text.trim();
+    let Some(last) = text.split_whitespace().next_back() else { return String::new() };
+    if !options.format_text
+        || text.contains('\n')
+        || text.starts_with(['-', '*', '+', '•'])
+        || !last.chars().all(char::is_alphabetic)
+        || text.split_whitespace().filter(|word| word.chars().any(char::is_alphabetic)).take(4).count() < 4
+    {
+        return text.to_owned();
+    }
+
+    let mark = match text.chars().rev().find(|&c| matches!(c, '¿' | '¡' | '?' | '!')) {
+        Some('¿') => '?',
+        Some('¡') => '!',
+        _ => '.',
+    };
+    format!("{text}{mark}")
+}
 pub fn try_accept_model_correction(original: &str, candidate: &str, options: &CorrectionOptions) -> Option<String> {
     let candidate = candidate.trim();
     if candidate.is_empty() || matches(&REASONING_OR_STRUCTURED_REPLY, candidate) { return None; }
@@ -119,6 +152,32 @@ pub fn try_accept_model_correction(original: &str, candidate: &str, options: &Co
     if cleaned.encode_utf16().count() > max { return None; }
     let reference = prepare_for_correction(original, options);
     fidelity::preserves_facts(&reference, &cleaned, options.format_text).then_some(cleaned)
+}
+
+#[cfg(test)]
+mod prose_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_restart_does_not_make_an_edited_sentence_fail_the_fact_check() {
+        let raw = "no sé No sé si puedes mirarlo y mejorar la puntuación";
+        let candidate = "No sé si puedes mirarlo y mejorar la puntuación.";
+        assert_eq!(try_accept_model_correction(raw, candidate, &CorrectionOptions::default()).as_deref(), Some(candidate));
+        let distinct = "No sé si se puede y no quiero perder la reserva.";
+        assert_eq!(prepare_for_correction(distinct, &CorrectionOptions::default()), distinct);
+    }
+
+    #[test]
+    fn adds_a_sentence_end_without_touching_short_commands_or_literals() {
+        let options = CorrectionOptions::default();
+        assert_eq!(finish_prose("Esto lo he dictado entero", &options), "Esto lo he dictado entero.");
+        assert_eq!(finish_prose("¿Puedes revisar esto mañana", &options), "¿Puedes revisar esto mañana?");
+        for text in ["¿Puedes revisarlo mañana?", "hola", "- Actualizar mañana el informe", "pasa el enlace https://example.test", "Pon la clave AB-319", "uno\ndos\ntres"] {
+            assert_eq!(finish_prose(text, &options), text);
+        }
+        let disabled = CorrectionOptions { format_text: false, ..options };
+        assert_eq!(finish_prose("Esto lo he dictado entero", &disabled), "Esto lo he dictado entero");
+    }
 }
 pub fn expand_snippets(text: &str, snippets: &[(&str, &str)]) -> String {
     if text.trim().is_empty() || snippets.is_empty() { return text.to_owned(); }

@@ -51,6 +51,7 @@ async fn run(req:EngineRequest,audio:Vec<u8>)->Result<Value,EngineError>{
         "groq_transcribe" => Ok(json!(Groq::new(req.api_key)?
             .transcribe_with_timing(audio, &req.file_name, req.word_timestamps).await?)),
         "groq_correct"=>Ok(json!(Groq::new(req.api_key)?.correct(&req.text,&context).await?)),
+        "groq_correct_windows_dictation"=>Ok(json!(Groq::new(req.api_key)?.correct_windows_dictation(&req.text,&context).await?)),
         "groq_summary"=>Ok(json!(Groq::new(req.api_key)?.analyze_meeting(&req.text).await?)),
         "groq_segments"=>Ok(json!(Groq::new(req.api_key)?.correct_segments(&req.segments).await?)),
         "openrouter_correct"=>{
