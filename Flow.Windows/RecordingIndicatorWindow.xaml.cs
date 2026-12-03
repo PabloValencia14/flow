@@ -1,4 +1,6 @@
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -23,6 +25,13 @@ public partial class RecordingIndicatorWindow : Window
     private int _visualGeneration;
     private volatile bool _acceptAudioLevels;
     private string _indicatorState = "idle";
+    private string _statusLabel = "";
+    private float _lastAudioLevel;
+    private long _lastNotchWriteTick;
+    private static readonly string NotchStatePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Flow",
+        "notch-state.json");
 
     public event Action? CancelRequested;
     public event Action? FinishRequested;
@@ -85,6 +94,8 @@ public partial class RecordingIndicatorWindow : Window
         _wordByWordPreview = wordByWordPreview;
         _lastPreviewText = string.Empty;
         DurationLabel.Text = "0:00";
+        _statusLabel = "0:00";
+        _lastAudioLevel = 0f;
         Width = 404;
         Height = 208;
         PillBorder.Width = 344;
@@ -104,6 +115,7 @@ public partial class RecordingIndicatorWindow : Window
         WaveBarsContainer.BeginRecording();
         _acceptAudioLevels = true;
         _durationTimer.Start();
+        PublishNotchState(force: true);
     }
 
     public void SetTranscriptPreview(string text)
@@ -114,7 +126,7 @@ public partial class RecordingIndicatorWindow : Window
             return;
         }
 
-        if (!IsVisible || !_showTranscriptPreview || string.IsNullOrWhiteSpace(text)) return;
+        if ((_indicatorState != "recording" && _indicatorState != "processing") || !_showTranscriptPreview || string.IsNullOrWhiteSpace(text)) return;
         const int previewLimit = 900;
         var preview = text.Length > previewLimit ? $"...{text[^previewLimit..]}" : text;
         if (preview == _lastPreviewText) return;
@@ -129,33 +141,46 @@ public partial class RecordingIndicatorWindow : Window
             AnimateTranscriptEntry();
 
         TranscriptPreviewScroll.ScrollToEnd();
+        PublishNotchState(force: true);
     }
 
     public void ShowProcessing(bool localTranscription = false)
     {
         _indicatorState = "processing";
         _acceptAudioLevels = false;
+        _lastAudioLevel = 0f;
         _durationTimer.Stop();
         DurationLabel.Text = localTranscription ? "Procesando" : "Transcribiendo";
+        _statusLabel = DurationLabel.Text;
         WaveBarsContainer.Width = 124;
         WaveBarsContainer.BeginProcessing();
         PulseDot.Fill = (SolidColorBrush)FindResource("BrushAccentWarning");
         PulseRing.Fill = (SolidColorBrush)FindResource("BrushAccentWarning");
+        PublishNotchState(force: true);
     }
 
     public async Task ShowSuccessAsync()
     {
         var generation = _visualGeneration;
+        var active = IsVisible || IsWacOsNotchActive();
         _indicatorState = "success";
         StopVisuals();
         _showTranscriptPreview = false;
-        if (!IsVisible) return;
+        if (!active)
+        {
+            _indicatorState = "idle";
+            PublishNotchState(force: true);
+            return;
+        }
         if (_lastPreviewText.Length > 0)
             RenderTranscriptPreview(_lastPreviewText, _lastPreviewText, settled: true);
         DurationLabel.Text = "[OK]";
+        _statusLabel = "[OK]";
+        _lastAudioLevel = 0f;
         WaveBarsContainer.Visibility = Visibility.Collapsed;
         PulseDot.Fill = (SolidColorBrush)FindResource("BrushAccentSuccess");
         PulseRing.Fill = (SolidColorBrush)FindResource("BrushAccentSuccess");
+        PublishNotchState(force: true);
 
         await Task.Delay(750);
         if (generation == _visualGeneration) AnimateOut();
@@ -166,11 +191,21 @@ public partial class RecordingIndicatorWindow : Window
         ++_visualGeneration;
         StopVisuals();
         _showTranscriptPreview = false;
+        _indicatorState = "idle";
+        _statusLabel = "";
+        _lastAudioLevel = 0f;
+        _lastPreviewText = string.Empty;
+        PublishNotchState(force: true);
         Hide();
     }
 
     private void AnimateIn()
     {
+        if (IsWacOsNotchActive())
+        {
+            if (IsVisible) Hide();
+            return;
+        }
         Show();
         if (!SystemParameters.ClientAreaAnimation)
         {
@@ -203,6 +238,11 @@ public partial class RecordingIndicatorWindow : Window
         var generation = ++_visualGeneration;
         StopVisuals();
         _showTranscriptPreview = false;
+        _indicatorState = "idle";
+        _statusLabel = "";
+        _lastAudioLevel = 0f;
+        _lastPreviewText = string.Empty;
+        PublishNotchState(force: true);
         if (!IsVisible) return;
         if (!SystemParameters.ClientAreaAnimation)
         {
@@ -244,6 +284,8 @@ public partial class RecordingIndicatorWindow : Window
     {
         var elapsed = DateTime.UtcNow - _recordStartTime;
         DurationLabel.Text = $"{(int)elapsed.TotalMinutes}:{elapsed.Seconds:00}";
+        _statusLabel = DurationLabel.Text;
+        PublishNotchState(force: true);
     }
 
     private void StartPulseAnimation()
@@ -266,7 +308,40 @@ public partial class RecordingIndicatorWindow : Window
 
     public void SetAudioLevel(float level)
     {
-        if (_acceptAudioLevels) WaveBarsContainer.PushLevel(level);
+        if (_acceptAudioLevels)
+        {
+            WaveBarsContainer.PushLevel(level);
+            _lastAudioLevel = level;
+            PublishNotchState(force: false);
+        }
+    }
+
+    private static bool IsWacOsNotchActive() => FindWindow("ShellIlha", null) != 0;
+
+    private void PublishNotchState(bool force)
+    {
+        var now = Environment.TickCount64;
+        if (!force && now - _lastNotchWriteTick < 65) return;
+        _lastNotchWriteTick = now;
+        try
+        {
+            var dir = Path.GetDirectoryName(NotchStatePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var payload = JsonSerializer.Serialize(new
+            {
+                state = _indicatorState,
+                elapsed = _statusLabel,
+                preview = _lastPreviewText,
+                level = Math.Round(_lastAudioLevel, 3),
+                ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            });
+            var tmp = NotchStatePath + ".tmp";
+            File.WriteAllText(tmp, payload);
+            File.Move(tmp, NotchStatePath, overwrite: true);
+        }
+        catch
+        {
+        }
     }
 
     private void RenderTranscriptPreview(string text, string previous, bool settled = false)
@@ -399,4 +474,7 @@ public partial class RecordingIndicatorWindow : Window
 
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr", SetLastError = true)]
     private static extern nint SetWindowLong(nint handle, int index, nint value);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint FindWindow(string? className, string? windowName);
 }
