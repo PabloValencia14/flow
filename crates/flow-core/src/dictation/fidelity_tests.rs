@@ -137,3 +137,12 @@ fn distinguishes_clock_minutes_qualifiers_and_numeric_signs() {
         "Código AB-319 y 11 11"
     );
 }
+
+#[test]
+fn rejects_a_truncated_correction_even_without_protected_facts() {
+    let source = "El equipo revisará las propuestas durante la mañana y enviará los documentos corregidos al departamento jurídico después de la reunión.";
+    let options = CorrectionOptions::default();
+    assert!(try_accept_model_correction(source, "El equipo revisará las propuestas durante la mañana.", &options).is_none());
+    let complete = "El equipo revisará las propuestas durante la mañana. Y enviará los documentos corregidos al departamento jurídico después de la reunión.";
+    assert_eq!(try_accept_model_correction(source, complete, &options).as_deref(), Some(complete));
+}

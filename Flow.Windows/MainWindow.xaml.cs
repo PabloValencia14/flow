@@ -719,6 +719,30 @@ public partial class MainWindow : Window
     }
     #endregion
 
+    private async void RecoverAudio_Click(object sender, RoutedEventArgs e)
+    {
+        if (DictationInProgress) return;
+        RecoverAudioBtn.IsEnabled = false;
+        try
+        {
+            if (_client.PendingDictationCount == 0)
+            {
+                UpdateStatus("No hay audios pendientes de recuperar.");
+                return;
+            }
+            UpdateStatus("Recuperando audios pendientes…");
+            var (recovered, failed) = await _client.RecoverPendingDictationsAsync();
+            await LoadNotesAsync();
+            UpdateStatus($"Audios recuperados: {recovered}. Pendientes: {failed}.");
+            _ = SyncAndRefreshAsync();
+        }
+        catch (Exception error)
+        {
+            UpdateStatus($"No se pudo completar la recuperación: {error.Message}");
+        }
+        finally { RecoverAudioBtn.IsEnabled = true; }
+    }
+
     #region Notes & History Logic
     private void Filter_Checked(object sender, RoutedEventArgs e)
     {

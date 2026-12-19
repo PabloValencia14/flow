@@ -510,6 +510,16 @@ public sealed class LocalOutbox
     #endregion
 
     #region Dictations History / Notes
+    internal async Task<bool> ContainsDictationAsync(string id)
+    {
+        await using var connection = Open();
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM dictations_history WHERE id = $id)";
+        command.Parameters.AddWithValue("$id", id);
+        return Convert.ToInt64(await command.ExecuteScalarAsync()) != 0;
+    }
+
     public async Task SaveDictationAsync(string id, string text, string? rawTranscript, double durationSeconds, string? appName)
     {
         var words = string.IsNullOrWhiteSpace(text) ? 0 : text.Split([' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries).Length;

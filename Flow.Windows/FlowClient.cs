@@ -61,6 +61,8 @@ public sealed class FlowClient : IAsyncDisposable
     private string _localCommittedText = string.Empty;
     private string _localRawTranscript = string.Empty;
     private bool _isFinishing;
+    private DateTimeOffset _nextCloudPreviewAt = DateTimeOffset.MinValue;
+    private readonly PendingDictationStore _pendingDictations = new(LocalOutbox.DataRoot);
     private nint _pasteTargetWindow;
     private nint _pasteActivationSource;
     private string? _lastTargetAppName;
@@ -162,6 +164,7 @@ public sealed class FlowClient : IAsyncDisposable
             _status(_activeTranscriptionProvider == "whisper"
                 ? $"Escuchando con «{_audio.InputDeviceName}» · Whisper local ({(_activePreviewMode == "block" ? "en bloque" : "palabra por palabra")})."
                 : $"Escuchando con «{_audio.InputDeviceName}» · Groq ({(_activePreviewMode == "block" ? "en bloque" : "palabra por palabra")}).");
+            _nextCloudPreviewAt = DateTimeOffset.MinValue;
             _localProcessedEndBytes = 0;
             _localNextEndBytes = 0;
             _localTailStartByte = 0;
@@ -221,21 +224,16 @@ public sealed class FlowClient : IAsyncDisposable
                     }
 
                     _status("Transcribiendo con Groq…");
-                    text = await TranscribeGroqFinalAsync(wav);
+                    text = await TranscribeGroqAudioAsync(wav);
                 }
             }
-            catch (Exception error) when (!string.IsNullOrWhiteSpace(previewFallback) &&
-                                          error is InvalidOperationException or HttpRequestException or OperationCanceledException or JsonException)
+            catch (Exception error) when (error is InvalidOperationException or HttpRequestException or OperationCanceledException or JsonException)
             {
                 LogDiagnostic($"finish provider={_activeTranscriptionProvider} final_failed type={error.GetType().Name}");
-                text = string.Empty;
+                return await SavePendingDictationAsync(snapshot, durationSeconds);
             }
-            var recoveredPreview = string.IsNullOrWhiteSpace(text) && !string.IsNullOrWhiteSpace(previewFallback);
-            if (recoveredPreview)
-            {
-                text = previewFallback;
-                LogDiagnostic($"finish provider={_activeTranscriptionProvider} preview_recovered=true");
-            }
+            if (string.IsNullOrWhiteSpace(text) && (_activeTranscriptionProvider == "groq" || !string.IsNullOrWhiteSpace(previewFallback)))
+                return await SavePendingDictationAsync(snapshot, durationSeconds);
             if (string.IsNullOrWhiteSpace(text))
             {
                 LogDiagnostic($"finish provider={_activeTranscriptionProvider} empty_transcript=true preview_len={_localRawTranscript.Length}");
@@ -254,40 +252,50 @@ public sealed class FlowClient : IAsyncDisposable
             var correctionInput = DictationTextProcessor.PrepareForCorrection(text, correctionOptions);
             string? correctedText = null;
             string? correctionNotice = null;
-            if (_activeCorrectionProvider == "ollama")
+            try
             {
-                try
+                if (_activeCorrectionProvider == "ollama")
                 {
-                    await LocalOllamaCorrector.EnsureServerRunningAsync(CancellationToken.None);
-                    correctedText = await _localCorrector.TryCorrectAsync(
+                    try
+                    {
+                        await LocalOllamaCorrector.EnsureServerRunningAsync(CancellationToken.None);
+                        correctedText = await _localCorrector.TryCorrectAsync(
+                            correctionInput, _activeCorrectionContext, _activeCorrectionModel, CancellationToken.None);
+                        if (correctedText is not null) _activeCorrectionModel = $"ollama:{_activeCorrectionModel}";
+                    }
+                    catch (Exception error) when (error is HttpRequestException or InvalidOperationException or JsonException or TaskCanceledException)
+                    {
+                        correctionNotice = error.Message.Contains("404", StringComparison.Ordinal)
+                            ? $"Falta el modelo Ollama «{_activeCorrectionModel}»."
+                            : "Ollama no está disponible.";
+                    }
+                }
+                else if (_activeCorrectionProvider == "openrouter")
+                {
+                    (correctedText, correctionNotice) = await _openRouterCorrector.TryCorrectAsync(
                         correctionInput, _activeCorrectionContext, _activeCorrectionModel, CancellationToken.None);
-                    if (correctedText is not null) _activeCorrectionModel = $"ollama:{_activeCorrectionModel}";
+                    if (correctedText is not null)
+                        _activeCorrectionModel = $"openrouter:{_activeCorrectionModel}";
                 }
-                catch (Exception error) when (error is HttpRequestException or InvalidOperationException or JsonException or TaskCanceledException)
+                else
                 {
-                    correctionNotice = error.Message.Contains("404", StringComparison.Ordinal)
-                        ? $"Falta el modelo Ollama «{_activeCorrectionModel}»."
-                        : "Ollama no está disponible.";
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                    try
+                    {
+                        correctedText = await _contextCorrector.TryCorrectAsync(correctionInput, _activeCorrectionContext, timeout.Token);
+                    }
+                    catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                    {
+                        correctionNotice = "La corrección de Groq agotó el tiempo de espera.";
+                    }
                 }
+
             }
-            else if (_activeCorrectionProvider == "openrouter")
+            catch (Exception error) when (error is HttpRequestException or InvalidOperationException or JsonException or OperationCanceledException)
             {
-                (correctedText, correctionNotice) = await _openRouterCorrector.TryCorrectAsync(
-                    correctionInput, _activeCorrectionContext, _activeCorrectionModel, CancellationToken.None);
-                if (correctedText is not null)
-                    _activeCorrectionModel = $"openrouter:{_activeCorrectionModel}";
-            }
-            else
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-                try
-                {
-                    correctedText = await _contextCorrector.TryCorrectAsync(correctionInput, _activeCorrectionContext, timeout.Token);
-                }
-                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-                {
-                    correctionNotice = "La corrección de Groq agotó el tiempo de espera.";
-                }
+                correctedText = null;
+                correctionNotice = "La corrección no estuvo disponible. Se conservó la transcripción.";
+                LogDiagnostic($"correction_failed type={error.GetType().Name}");
             }
 
             var snippets = await _outbox.GetSnippetsAsync();
@@ -311,32 +319,15 @@ public sealed class FlowClient : IAsyncDisposable
                 finalText = punctuated;
             }
 
-            var dictationId = Guid.NewGuid().ToString();
-
-            // Persist the dictation and sync event in one Rust SQLite transaction.
-            var payload = new
-            {
-                dictationId,
-                text = finalText,
-                rawTranscript = text,
-                durationSeconds,
-                appName = _lastTargetAppName,
-                deviceId = DeviceId,
-                createdAt = DateTimeOffset.UtcNow,
-                transcriptionModel = _activeTranscriptionModel,
-                correctionModel = correctedText is null ? null : _activeCorrectionModel
-            };
-            if (!RustCore.TryInvoke<string>(new { operation = "store_write", database = _outbox.DatabasePath, layout = "windows", entity = "dictations", entityId = dictationId, mutation = "create", payload }, out _, strict: true))
-            {
-                await _outbox.SaveDictationAsync(dictationId, finalText, text, durationSeconds, _lastTargetAppName);
-                await _outbox.EnqueueAsync("dictations", dictationId, "create", payload);
-            }
+            var dictationId = Guid.NewGuid();
+            await PersistDictationAsync(dictationId, finalText, text, durationSeconds, _lastTargetAppName,
+                DateTimeOffset.UtcNow, _activeTranscriptionModel, correctedText is null ? null : _activeCorrectionModel);
 
             try
             {
                 await _delivery.PasteAsync(finalText, _pasteTargetWindow, _pasteActivationSource);
                 SoundManager.PlayPaste();
-                var deliveryNotice = recoveredPreview ? "Vista previa insertada y guardada." : "Texto insertado y guardado.";
+                const string deliveryNotice = "Texto insertado y guardado.";
                 if (correctedText is null) correctionNotice ??= "Se aplicó la limpieza local.";
                 _status($"{deliveryNotice} {correctionNotice}".Trim());
                 return DictationOutcome.Pasted;
@@ -344,7 +335,7 @@ public sealed class FlowClient : IAsyncDisposable
             catch (Exception pasteError)
             {
                 LogDiagnostic($"paste_failed id={dictationId} err={pasteError.GetType().Name}");
-                var saved = recoveredPreview ? "Vista previa guardada" : "Guardado en el historial";
+                const string saved = "Guardado en el historial";
                 _status($"{saved}. No se pudo pegar: {pasteError.Message}");
                 return DictationOutcome.Saved;
             }
@@ -354,6 +345,88 @@ public sealed class FlowClient : IAsyncDisposable
             await CleanupLocalSessionAsync();
             _isFinishing = false;
         }
+    }
+
+    private async Task<DictationOutcome> SavePendingDictationAsync(AudioCaptureSnapshot snapshot, double duration)
+    {
+        var wave = await Task.Run(() => AudioCapture.ToWhisperWave(snapshot, 0, snapshot.Raw.Length));
+        await _pendingDictations.SaveAsync(wave, duration, _lastTargetAppName,
+            _activeTranscriptionProvider, _activeTranscriptionModel);
+        LogDiagnostic($"finish provider={_activeTranscriptionProvider} audio_pending=true");
+        _status("La transcripción falló. El audio completo está guardado en Dictados > Recuperar audio.");
+        return DictationOutcome.Pending;
+    }
+
+    private async Task PersistDictationAsync(Guid id, string finalText, string raw, double duration,
+        string? appName, DateTimeOffset createdAt, string transcriptionModel, string? correctionModel)
+    {
+        var dictationId = id.ToString();
+        var payload = new
+        {
+            dictationId, text = finalText, rawTranscript = raw, durationSeconds = duration,
+            appName, deviceId = DeviceId, createdAt, transcriptionModel, correctionModel
+        };
+        // Rust writes the history and its sync event in one transaction.
+        if (!RustCore.TryInvoke<string>(new { operation = "store_write", database = _outbox.DatabasePath, layout = "windows", entity = "dictations", entityId = dictationId, mutation = "create", payload }, out _, strict: true))
+        {
+            await _outbox.SaveDictationAsync(dictationId, finalText, raw, duration, appName);
+            await _outbox.EnqueueAsync("dictations", dictationId, "create", payload);
+        }
+    }
+
+    internal int PendingDictationCount => _pendingDictations.List().Count;
+
+    internal async Task<(int Recovered, int Failed)> RecoverPendingDictationsAsync()
+    {
+        if (IsRecording || _isFinishing) throw new InvalidOperationException("Hay un dictado en curso.");
+        _isFinishing = true;
+        var recovered = 0;
+        var failed = 0;
+        try
+        {
+            foreach (var item in _pendingDictations.List())
+            {
+                try
+                {
+                    if (await _outbox.ContainsDictationAsync(item.Id.ToString()))
+                    {
+                        _pendingDictations.Delete(item.Id);
+                        recovered++;
+                        continue;
+                    }
+                    var wave = await _pendingDictations.ReadAsync(item.Id);
+                    string raw;
+                    if (item.Provider == "whisper")
+                    {
+                        using var session = await Task.Run(() => LocalWhisperTranscriber.OpenSession(item.Model));
+                        raw = await session.TranscribeFinalAsync(wave, CancellationToken.None);
+                    }
+                    else
+                    {
+                        raw = await TranscribeGroqAudioAsync(wave);
+                    }
+                    if (string.IsNullOrWhiteSpace(raw)) throw new InvalidOperationException("El motor no devolvió texto.");
+                    var options = await _outbox.GetCorrectionOptionsAsync();
+                    var cleaned = DictationTextProcessor.CleanFinal(DictationTextProcessor.PrepareForCorrection(raw, options), options);
+                    cleaned = DictationTextProcessor.ExpandSnippets(cleaned, await _outbox.GetSnippetsAsync());
+                    if (string.IsNullOrWhiteSpace(cleaned)) throw new InvalidOperationException("El texto recuperado está vacío.");
+                    if (options.FormatText && RustCore.TryInvoke<string>(new { operation = "finish_prose", text = cleaned, options }, out var punctuated))
+                        cleaned = punctuated;
+                    if (string.IsNullOrWhiteSpace(cleaned)) throw new InvalidOperationException("El texto recuperado está vacío.");
+                    await PersistDictationAsync(item.Id, cleaned, raw, item.DurationSeconds, item.AppName,
+                        item.CreatedAt, item.Model, null);
+                    _pendingDictations.Delete(item.Id);
+                    recovered++;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or HttpRequestException or OperationCanceledException or JsonException)
+                {
+                    LogDiagnostic($"recovery_failed type={error.GetType().Name}");
+                    failed++;
+                }
+            }
+            return (recovered, failed);
+        }
+        finally { _isFinishing = false; }
     }
 
     public void CancelDictation()
@@ -473,7 +546,19 @@ public sealed class FlowClient : IAsyncDisposable
             var session = await EnsureLocalSessionAsync(cancellationToken);
             return session is null ? [] : await session.TranscribePreviewAsync(wav, cancellationToken);
         }
-        return await _transcriber.TranscribePreviewAsync(wav, _activePreviewMode == "word", cancellationToken);
+        // Avoid exhausting the cloud quota with repeated overlapping uploads.
+        var delay = _nextCloudPreviewAt - DateTimeOffset.UtcNow;
+        if (delay > TimeSpan.Zero) await Task.Delay(delay, cancellationToken);
+        _nextCloudPreviewAt = DateTimeOffset.UtcNow.AddSeconds(4);
+        try
+        {
+            return await _transcriber.TranscribePreviewAsync(wav, _activePreviewMode == "word", cancellationToken);
+        }
+        catch (GroqRateLimitException)
+        {
+            _nextCloudPreviewAt = DateTimeOffset.UtcNow.AddSeconds(15);
+            throw;
+        }
     }
 
     private async Task ProcessLocalWordTailAsync(CancellationToken cancellationToken)
@@ -613,19 +698,53 @@ public sealed class FlowClient : IAsyncDisposable
         }
     }
 
+    private async Task<string> TranscribeGroqAudioAsync(byte[] wave)
+    {
+        const int uploadLimit = 25 * 1024 * 1024;
+        if (wave.Length <= uploadLimit) return await TranscribeGroqFinalAsync(wave);
+
+        // Groq limits upload size. Keep every interval and overlap adjacent slices.
+        using var stream = new MemoryStream(wave, writable: false);
+        using var reader = new NAudio.Wave.WaveFileReader(stream);
+        var raw = new byte[checked((int)reader.Length)];
+        reader.ReadExactly(raw);
+        var snapshot = new AudioCaptureSnapshot(raw, reader.WaveFormat, raw.Length, 0);
+        var align = Math.Max(1, reader.WaveFormat.BlockAlign);
+        var bytesPerSecond = reader.WaveFormat.AverageBytesPerSecond;
+        var step = Math.Max(align, bytesPerSecond * 600 / align * align);
+        var overlap = bytesPerSecond * 1500 / 1000 / align * align;
+        var merged = string.Empty;
+        for (var cursor = 0; cursor < raw.Length; )
+        {
+            var start = Math.Max(0, cursor - overlap);
+            start -= start % align;
+            var end = (int)Math.Min(raw.Length, (long)cursor + step);
+            end -= end % align;
+            if (end <= cursor) break;
+            var slice = AudioCapture.ToWhisperWave(snapshot, start, end);
+            if (AudioCapture.HasSpeechEnergy(slice))
+            {
+                var chunk = await TranscribeGroqFinalAsync(slice);
+                if (string.IsNullOrWhiteSpace(chunk)) throw new InvalidOperationException("Groq devolvió un tramo vacío.");
+                merged = MergeTranscriptChunks(merged, chunk);
+            }
+            cursor = end;
+        }
+        return merged;
+    }
+
     private async Task<string> TranscribeGroqFinalAsync(byte[] wav)
     {
-        // Keep the normal dictation bounded while allowing extra transfer time for long WAVs.
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Clamp(18 + wav.Length / 320_000d, 20, 90)));
-        try
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Clamp(45 + wav.Length / 160_000d, 50, 180)));
+        int[] retrySeconds = [2, 6, 15];
+        for (var attempt = 0; ; attempt++)
         {
-            return await _transcriber.TranscribeAsync(wav, timeout.Token);
-        }
-        catch (GroqRateLimitException)
-        {
-            LogDiagnostic("groq_final_429_retry");
-            await Task.Delay(TimeSpan.FromMilliseconds(1_500), timeout.Token);
-            return await _transcriber.TranscribeAsync(wav, timeout.Token);
+            try { return await _transcriber.TranscribeAsync(wav, timeout.Token); }
+            catch (GroqRateLimitException) when (attempt < retrySeconds.Length)
+            {
+                LogDiagnostic("groq_final_429_retry");
+                await Task.Delay(TimeSpan.FromSeconds(retrySeconds[attempt]), timeout.Token);
+            }
         }
     }
 
@@ -1129,7 +1248,7 @@ public sealed class FlowClient : IAsyncDisposable
     }
 }
 
-public enum DictationOutcome { NoText, Saved, Pasted }
+public enum DictationOutcome { NoText, Saved, Pasted, Pending }
 
 public sealed record SyncSummary(int Uploaded, int Pulled, string? Error = null)
 {

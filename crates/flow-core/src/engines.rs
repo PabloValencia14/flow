@@ -59,7 +59,15 @@ pub fn system_prompt(c:&CorrectionContext)->String{
     format!("{}{} {} Aplicación de destino detectada: {}.\n{}",BASE_PROMPT,profile,c.style_instruction,c.target_app.as_deref().filter(|x|!x.trim().is_empty()).unwrap_or("desconocido"),dictionary)
 }
 fn messages(text:&str,c:&CorrectionContext)->Value{json!([{"role":"system","content":system_prompt(c)},{"role":"user","content":format!("<texto_fuente>\n{text}\n</texto_fuente>")}])}
-fn content(v:&Value)->Result<&str,EngineError>{v.pointer("/choices/0/message/content").and_then(Value::as_str).ok_or(EngineError::InvalidResponse)}
+fn content(v: &Value) -> Result<&str, EngineError> {
+    // Providers can return a non-empty prefix when their output budget runs out.
+    if v.pointer("/choices/0/finish_reason").and_then(Value::as_str)
+        .is_some_and(|reason| matches!(reason, "length" | "content_filter" | "error")) {
+        return Err(EngineError::InvalidResponse);
+    }
+    v.pointer("/choices/0/message/content").and_then(Value::as_str)
+        .ok_or(EngineError::InvalidResponse)
+}
 async fn response(r:reqwest::Response)->Result<Value,EngineError>{
     let status=r.status();if status.as_u16()==429{return Err(EngineError::RateLimit)}if !status.is_success(){return Err(EngineError::Status(status.as_u16()))}Ok(r.json().await?)
 }
@@ -284,6 +292,10 @@ impl Ollama{
         if prepared.trim().is_empty(){return Ok(Some(String::new()))}
         let model=model.trim();if model.is_empty()||model.len()>120||!model.bytes().all(|b|b.is_ascii_alphanumeric()||b":-_. /".contains(&b)&&b!=b' '){return Err(EngineError::InvalidModel)}
         let v=response(self.http.post(format!("{OLLAMA_BASE}/api/chat")).json(&json!({"model":model,"stream":false,"think":false,"messages":messages(&prepared,c),"options":{"temperature":0.0}})).send().await?).await?;
+        if v.get("done_reason").and_then(Value::as_str) == Some("length")
+            || v.get("done").and_then(Value::as_bool) == Some(false) {
+            return Err(EngineError::InvalidResponse);
+        }
         let candidate=v.pointer("/message/content").and_then(Value::as_str).ok_or(EngineError::InvalidResponse)?;
         Ok(dictation::try_accept_model_correction(&prepared,candidate,&c.options))
     }
@@ -291,6 +303,13 @@ impl Ollama{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn rejects_incomplete_chat_responses() {
+        let response = json!({"choices":[{"finish_reason":"length","message":{"content":"Una parte"}}]});
+        assert!(content(&response).is_err());
+        let complete = json!({"choices":[{"finish_reason":"stop","message":{"content":"Texto completo."}}]});
+        assert_eq!(content(&complete).unwrap(), "Texto completo.");
+    }
     #[test]fn all_rejected_segments_do_not_restore_hallucination(){
         let v=json!({"text":"Gracias por ver el vídeo","segments":[{"text":"Gracias por ver el vídeo","start":0.0,"end":1.0}]});
         assert_eq!(parse_transcription(v,b"mp3",false).unwrap().text,"");

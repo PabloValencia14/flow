@@ -39,6 +39,19 @@ try
         Console.WriteLine("PASS: " + message);
     }
 
+    var pending = new PendingDictationStore(root);
+    var testWave = Enumerable.Range(0, 64).Select(i => (byte)i).ToArray();
+    var savedAudio = await pending.SaveAsync(testWave, 2.5, "test", "groq", "test-model");
+    Check(pending.List().Single().Id == savedAudio.Id &&
+          (await pending.ReadAsync(savedAudio.Id)).SequenceEqual(testWave),
+        "El audio pendiente conserva todos los bytes y sus metadatos");
+    pending.Delete(savedAudio.Id);
+    Check(pending.List().Count == 0, "El audio pendiente se elimina tras recuperarlo");
+    const string longSource = "El equipo revisará las propuestas durante la mañana y enviará los documentos corregidos al departamento jurídico después de la reunión.";
+    Check(!DictationCoverage.PreservesCoverage(longSource, "El equipo revisará las propuestas durante la mañana.") &&
+          DictationCoverage.PreservesCoverage(longSource, "El equipo revisará las propuestas durante la mañana. Y enviará los documentos corregidos al departamento jurídico después de la reunión."),
+        "La corrección conserva el final del dictado");
+
     if (Environment.GetEnvironmentVariable("FLOW_REQUIRE_RUST") == "1")
     {
         Check(RustCore.TryInvoke<string>(new { operation = "prepare", text = "Hola eh… equipo equipo" }, out var native, strict: true) && native == "Hola equipo",

@@ -202,6 +202,8 @@ public sealed class LocalOllamaCorrector(HttpClient? http = null) : IDisposable
         using var response = await _http.SendAsync(request, cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        if (json.RootElement.TryGetProperty("done_reason", out var reason) && reason.GetString() == "length")
+            return null;
         var content = json.RootElement.TryGetProperty("message", out var message) &&
                       message.TryGetProperty("content", out var value)
             ? value.GetString()

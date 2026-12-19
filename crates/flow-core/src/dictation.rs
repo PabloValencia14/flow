@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 mod fidelity;
+mod coverage;
 #[cfg(test)]
 mod fidelity_tests;
 
@@ -151,7 +152,8 @@ pub fn try_accept_model_correction(original: &str, candidate: &str, options: &Co
     let max = 1200usize.max(original.encode_utf16().count().saturating_mul(4));
     if cleaned.encode_utf16().count() > max { return None; }
     let reference = prepare_for_correction(original, options);
-    fidelity::preserves_facts(&reference, &cleaned, options.format_text).then_some(cleaned)
+    (fidelity::preserves_facts(&reference, &cleaned, options.format_text)
+        && coverage::preserves_coverage(&reference, &cleaned)).then_some(cleaned)
 }
 
 #[cfg(test)]

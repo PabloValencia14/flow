@@ -228,7 +228,10 @@
                                 <Label Target="{Binding ElementName=NotesSearchBox}" Content="Buscar dictados" Foreground="{DynamicResource BrushTextSecondary}" FontSize="12" Padding="0,0,0,6" />
                                 <TextBox x:Name="NotesSearchBox" Style="{StaticResource WisprTextBox}" TextChanged="NotesSearchBox_TextChanged" AutomationProperties.Name="Buscar dictados" />
                             </StackPanel>
-                            <Button Grid.Column="2" Content="Vaciar historial" Style="{StaticResource WisprGhostButton}" VerticalAlignment="Bottom" Click="ClearHistory_Click" />
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
+                                <Button x:Name="RecoverAudioBtn" Content="Recuperar audio" Style="{StaticResource WisprGhostButton}" Margin="0,0,8,0" Click="RecoverAudio_Click" />
+                                <Button Content="Vaciar historial" Style="{StaticResource WisprGhostButton}" Click="ClearHistory_Click" />
+                            </StackPanel>
                         </Grid>
                         <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                             <StackPanel x:Name="NotesContainer" />

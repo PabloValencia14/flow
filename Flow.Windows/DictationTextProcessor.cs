@@ -256,7 +256,8 @@ public static partial class DictationTextProcessor
         // A correction should remain close to the source length. This catches
         // explanatory/chatty completions without limiting normal corrections.
         var maximumLength = Math.Max(1_200, original.Length * 4);
-        return cleaned.Length > maximumLength ? null : cleaned;
+        if (cleaned.Length > maximumLength) return null;
+        return DictationCoverage.PreservesCoverage(PrepareForCorrection(original, options), cleaned) ? cleaned : null;
     }
 
     public static string ExpandSnippets(string text, IReadOnlyList<SnippetItem> snippets)

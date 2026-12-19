@@ -53,9 +53,10 @@ public sealed class GroqContextCorrector(HttpClient http)
             using var response = await http.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode) return null;
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
-            var content = json.RootElement
-                .GetProperty("choices")[0]
-                .GetProperty("message")
+            var choice = json.RootElement.GetProperty("choices")[0];
+            if (choice.TryGetProperty("finish_reason", out var reason) &&
+                reason.GetString() is "length" or "content_filter" or "error") return null;
+            var content = choice.GetProperty("message")
                 .GetProperty("content")
                 .GetString();
             return string.IsNullOrWhiteSpace(content)

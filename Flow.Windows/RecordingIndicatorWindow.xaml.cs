@@ -89,7 +89,6 @@ public partial class RecordingIndicatorWindow : Window
         FinishBtn.IsEnabled = true;
         CancelBtn.IsEnabled = true;
         Width = 404;
-        Height = 208;
         PillBorder.Width = 344;
         PillBorder.MinHeight = 52;
         TranscriptPreviewText.Inlines.Clear();
@@ -118,12 +117,11 @@ public partial class RecordingIndicatorWindow : Window
         }
 
         if (!IsVisible || _indicatorState != "recording" || !_showTranscriptPreview || string.IsNullOrWhiteSpace(text)) return;
-        const int previewLimit = 900;
-        var preview = text.Length > previewLimit ? $"...{text[^previewLimit..]}" : text;
-        if (preview == _lastPreviewText) return;
+        if (text == _lastPreviewText) return;
         var wasExpanded = TranscriptPreviewScroll.Visibility == Visibility.Visible;
-        RenderTranscriptPreview(preview, _lastPreviewText);
-        _lastPreviewText = preview;
+        var followEnd = !wasExpanded || TranscriptPreviewScroll.VerticalOffset >= TranscriptPreviewScroll.ScrollableHeight - 2;
+        RenderTranscriptPreview(text, _lastPreviewText);
+        _lastPreviewText = text;
 
         if (!wasExpanded)
             ExpandForTranscriptPreview();
@@ -131,7 +129,8 @@ public partial class RecordingIndicatorWindow : Window
         if (!wasExpanded && SystemParameters.ClientAreaAnimation)
             AnimateTranscriptEntry();
 
-        TranscriptPreviewScroll.ScrollToEnd();
+        if (followEnd)
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => TranscriptPreviewScroll.ScrollToEnd()));
     }
 
     public void ShowProcessing()
@@ -157,6 +156,7 @@ public partial class RecordingIndicatorWindow : Window
     {
         DictationOutcome.Pasted => ShowCompletionAsync("Pegado", "success", 900),
         DictationOutcome.Saved => ShowCompletionAsync("Guardado en historial", "notice", 1_700),
+        DictationOutcome.Pending => ShowCompletionAsync("Audio pendiente", "notice", 2_500),
         _ => ShowCompletionAsync("Sin texto", "notice", 1_500)
     };
 
@@ -372,6 +372,8 @@ public partial class RecordingIndicatorWindow : Window
 
     private void ExpandForTranscriptPreview()
     {
+        var workHeight = SystemParameters.WorkArea.Height;
+        TranscriptPreviewScroll.MaxHeight = Math.Clamp(workHeight * 0.42, 100, 400);
         TranscriptPreviewScroll.Visibility = Visibility.Visible;
         PillBorder.MinHeight = 80;
         if (SystemParameters.ClientAreaAnimation)
@@ -401,6 +403,12 @@ public partial class RecordingIndicatorWindow : Window
         var workArea = SystemParameters.WorkArea;
         Left = workArea.Left + (workArea.Width - Width) / 2;
         Top = workArea.Top - 4;
+    }
+
+    private void TranscriptPreviewScroll_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        // Scrolling and selecting the preview must not start a window drag.
+        e.Handled = true;
     }
 
     private void PillBorder_MouseDown(object sender, MouseButtonEventArgs e)
